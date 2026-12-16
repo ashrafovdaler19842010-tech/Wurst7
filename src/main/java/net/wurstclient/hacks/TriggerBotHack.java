@@ -13,6 +13,7 @@ import java.util.concurrent.locks.LockSupport;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
@@ -59,6 +60,12 @@ public final class TriggerBotHack extends Hack
 	private final WaitForRotPacketSetting waitForRotPacket =
 		new WaitForRotPacketSetting();
 	
+	private final CheckboxSetting onlySword = new CheckboxSetting(
+		"Only Sword",
+		"Attacks only while holding a sword.\n\n"
+			+ "Useful if you don't want to accidentally hit with other items.",
+		false);
+	
 	private final CheckboxSetting attackWhileBlocking =
 		new CheckboxSetting("Attack while blocking",
 			"Attacks even while you're blocking with a shield or using"
@@ -84,6 +91,7 @@ public final class TriggerBotHack extends Hack
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
 	private boolean wReleasedByBot;
+	private boolean wasSprinting;
 	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
@@ -98,6 +106,7 @@ public final class TriggerBotHack extends Hack
 		addSetting(speedRandMS);
 		addSetting(attackSwing);
 		addSetting(waitForRotPacket);
+		addSetting(onlySword);
 		addSetting(attackWhileBlocking);
 		addSetting(simulateMouseClick);
 		
@@ -118,6 +127,7 @@ public final class TriggerBotHack extends Hack
 		
 		nextAttackTime = 0L;
 		wReleasedByBot = false;
+		wasSprinting = false;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -135,6 +145,12 @@ public final class TriggerBotHack extends Hack
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 			wReleasedByBot = false;
+		}
+		
+		if(wasSprinting && MC.player != null)
+		{
+			MC.player.setSprinting(true);
+			wasSprinting = false;
 		}
 		
 		EVENTS.remove(PreMotionListener.class, this);
@@ -171,6 +187,11 @@ public final class TriggerBotHack extends Hack
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
+		// Only Sword
+		if(onlySword.isChecked()
+			&& !(player.getMainHandItem().getItem() instanceof SwordItem))
+			return;
+		
 		if(!(MC.hitResult instanceof EntityHitResult hit))
 			return;
 		
@@ -189,8 +210,6 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		// В воде/лаве криты невозможны — бьём просто по кулдауну.
-		// На суше — только в падении (криты).
 		boolean inWaterOrLava =
 			player.isInWater() || player.isUnderWater() || player.isInLava();
 		
@@ -203,13 +222,21 @@ public final class TriggerBotHack extends Hack
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		// Отпускаем W на 1-3 мс только если он реально был зажат
+		// Сброс спринта для крита
+		wasSprinting = player.isSprinting();
+		if(wasSprinting)
+		{
+			player.setSprinting(false);
+			LockSupport.parkNanos(2_000_000L + random.nextInt(2_000_000));
+		}
+		
+		// Отпускаем W на 2-4 мс только если он реально был зажат
 		boolean wasWPressed = MC.options.keyUp.isDown();
 		if(wasWPressed)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			wReleasedByBot = true;
-			LockSupport.parkNanos(1_000_000L + random.nextInt(2_000_000));
+			LockSupport.parkNanos(2_000_000L + random.nextInt(2_000_000));
 		}
 		
 		try
@@ -231,9 +258,15 @@ public final class TriggerBotHack extends Hack
 				IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 				wReleasedByBot = false;
 			}
+			
+			if(wasSprinting)
+			{
+				player.setSprinting(true);
+				wasSprinting = false;
+			}
 		}
 		
-		// Рандом CPS между Speed Min и Speed Max (1.8 - 1.9)
+		// Рандом CPS между Speed Min и Speed Max
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
 		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
 		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
