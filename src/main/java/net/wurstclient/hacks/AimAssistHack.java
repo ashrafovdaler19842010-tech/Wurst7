@@ -116,7 +116,6 @@ public final class AimAssistHack extends Hack
 	@Override
 	protected void onEnable()
 	{
-		// disable incompatible hacks
 		WURST.getHax().autoFishHack.setEnabled(false);
 		WURST.getHax().clickAuraHack.setEnabled(false);
 		WURST.getHax().crystalAuraHack.setEnabled(false);
@@ -147,7 +146,6 @@ public final class AimAssistHack extends Hack
 	{
 		target = null;
 		
-		// don't aim when a container/inventory screen is open
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
 		
@@ -178,10 +176,6 @@ public final class AimAssistHack extends Hack
 		})).orElse(null);
 	}
 	
-	/**
-	 * Горизонтальная наводка: только Yaw, Pitch сохраняется текущим.
-	 * Целится между ближайшим углом хитбокса и его центром.
-	 */
 	private Vec3 getHorizontalAimPoint(Entity entity)
 	{
 		float targetYaw = getHorizontalAimYaw(entity);
@@ -204,10 +198,6 @@ public final class AimAssistHack extends Hack
 		return eye.add(dir.scale(Math.max(dist, 0.01)));
 	}
 	
-	/**
-	 * Вычисляет целевой Yaw: ближайший угол хитбокса к текущему прицелу,
-	 * усреднённый с центром хитбокса (между краем и серединой).
-	 */
 	private float getHorizontalAimYaw(Entity entity)
 	{
 		Vec3 eye = MC.player.getEyePosition();
@@ -244,8 +234,6 @@ public final class AimAssistHack extends Hack
 		
 		float relCurrent = Mth.wrapDegrees(MC.player.getYRot() - centerYaw);
 		float closestRel = Mth.clamp(relCurrent, minDelta, maxDelta);
-		
-		// Между краем хитбокса и серединой
 		float blendedRel = closestRel * 0.5F;
 		
 		return centerYaw + blendedRel;
