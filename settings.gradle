@@ -4,6 +4,11 @@ pluginManagement {
 			name = 'Fabric'
 			url = 'https://maven.fabricmc.net/'
 		}
+		// Зеркало Maven Central от Google
+		maven {
+			name = 'Google Maven Central Mirror'
+			url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+		}
 		mavenCentral()
 		gradlePluginPortal()
 		exclusiveContent {
