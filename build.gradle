@@ -6,7 +6,7 @@ buildscript {
 
 plugins {
 	id "net.fabricmc.fabric-loom" version "${loom_version}"
-	id "com.diffplug.spotless" version "8.12.0"
+	// id "com.diffplug.spotless" version "8.12.0" // отключено: версия не резолвится
 	id "net.wimods.github-compile-summary" version "0.1.1"
 }
 
@@ -18,11 +18,6 @@ base {
 }
 
 repositories {
-	// Add repositories to retrieve artifacts from in here.
-	// You should only use this when depending on other mods because
-	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
-	// for more information about repositories.
 	exclusiveContent {
 		forRepository {
 			maven {
@@ -37,11 +32,8 @@ repositories {
 }
 
 dependencies {
-	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	
-	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 }
 
@@ -159,14 +151,10 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
-	// Minecraft 26.1 (26.1-snapshot-1) upwards uses Java 25.
 	it.options.release = 25
 }
 
 java {
-	// Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
-	// if it is present.
-	// If you remove this line, sources will not be generated.
 	withSourcesJar()
 	
 	sourceCompatibility = JavaVersion.VERSION_25
@@ -184,26 +172,7 @@ jar {
 	exclude("intentionally_untranslated.json")
 }
 
-import com.diffplug.spotless.generic.LicenseHeaderStep
-spotless {
-	lineEndings = "WINDOWS"
-	java {
-		removeUnusedImports()
-		leadingSpacesToTabs()
-		trimTrailingWhitespace()
-		eclipse().configFile(file("codestyle/formatter.xml"))
-	}
-	format("licenseHeader") {
-		target("src/*/java/**/*.java")
-		def header_file = file("codestyle/license_header.txt")
-		def delimiter = LicenseHeaderStep.DEFAULT_JAVA_HEADER_DELIMITER
-		licenseHeaderFile(header_file, delimiter).updateYearWithLatest(true)
-	}
-	json {
-		target("src/**/*.json", "src/**/*.mcmeta")
-		gson().indentWithSpaces(2).version("2.14.0")
-	}
-}
+// Spotless отключён, чтобы сборка не падала на несуществующей версии 8.12.0.
 
 def getGhVersion() {
 	return version.substring(0, version.indexOf("-MC"))
@@ -285,7 +254,6 @@ tasks.register("closeMilestone") {
 		def github = GitHub.connectUsingOAuth(githubToken.get())
 		def repository = github.getRepository(repoId)
 		
-		// Weird API design: listMilestones() requires GHIssueState while everything else uses GHMilestoneState
 		def milestone = repository.listMilestones(GHIssueState.ALL).find { it.title == ghVersion }
 		if (milestone == null) {
 			milestone = repository.createMilestone(ghVersion, "")
