@@ -8,9 +8,11 @@
 package net.wurstclient.hacks;
 
 import java.util.Random;
+import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.MaceItem;
@@ -19,7 +21,6 @@ import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
-import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AttackRangeModeSetting;
@@ -36,8 +37,7 @@ import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"trigger bot", "AutoAttack", "auto attack", "AutoClicker",
 	"auto clicker"})
-public final class TriggerBotHack extends Hack
-	implements PreMotionListener, HandleInputListener
+public final class TriggerBotHack extends Hack implements HandleInputListener
 {
 	private final SliderSetting range =
 		new SliderSetting("Range", 4.25, 1, 6, 0.05, ValueDisplay.DECIMAL);
@@ -91,9 +91,6 @@ public final class TriggerBotHack extends Hack
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
 	private boolean wReleasedByBot;
-	private boolean pendingRestoreSprint;
-	private boolean pendingRestoreAutoSprint;
-	private Entity pendingTarget;
 	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
@@ -129,10 +126,6 @@ public final class TriggerBotHack extends Hack
 		
 		nextAttackTime = 0L;
 		wReleasedByBot = false;
-		pendingRestoreSprint = false;
-		pendingRestoreAutoSprint = false;
-		pendingTarget = null;
-		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
 	
@@ -151,15 +144,11 @@ public final class TriggerBotHack extends Hack
 			wReleasedByBot = false;
 		}
 		
-		restorePendingState();
-		pendingTarget = null;
-		
-		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
 	}
 	
 	@Override
-	public void onPreMotion()
+	public void onHandleInput()
 	{
 		if(simulatingMouseClick)
 		{
@@ -167,23 +156,11 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		if(pendingTarget == null)
-			return;
-		
-		doPendingAttack();
-	}
-	
-	@Override
-	public void onHandleInput()
-	{
 		if(wReleasedByBot)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 			wReleasedByBot = false;
 		}
-		
-		if(pendingTarget != null)
-			return;
 		
 		long now = System.nanoTime();
 		if(now < nextAttackTime)
@@ -229,75 +206,27 @@ public final class TriggerBotHack extends Hack
 				return;
 		}
 		
-		if(!inWaterOrLava && player.isSprinting())
-		{
-			pendingTarget = target;
-			pendingRestoreSprint = true;
-			player.setSprinting(false);
-			
-			pendingRestoreAutoSprint =
-				WURST.getHax().autoSprintHack.isEnabled();
-			if(pendingRestoreAutoSprint)
-				WURST.getHax().autoSprintHack.setEnabled(false);
-			
-			if(MC.options.keyUp.isDown())
-			{
-				IKeyMapping.get(MC.options.keyUp).simulatePress(false);
-				wReleasedByBot = true;
-			}
-			return;
-		}
-		
-		performAttack(player, target);
-	}
-	
-	private void doPendingAttack()
-	{
-		Entity target = pendingTarget;
-		pendingTarget = null;
-		
-		LocalPlayer player = MC.player;
-		
-		boolean valid = player != null && target != null && target.isAlive()
-			&& MC.hitResult instanceof EntityHitResult hit
-			&& hit.getEntity() == target;
-		
-		if(valid)
-		{
-			Vec3 hitPoint = hit.getLocation();
-			valid = rangeMode.getDistanceSq(target, hitPoint) <= range
-				.getValueSq();
-		}
-		
-		if(valid)
-		{
-			boolean inWaterOrLava = player.isInWater()
-				|| player.isUnderWater() || player.isInLava();
-			if(!inWaterOrLava && (player.onGround() || player.isFallFlying()
-				|| player.fallDistance <= 0.0F))
-				valid = false;
-		}
-		
-		try
-		{
-			if(valid)
-				performAttack(player, target);
-			
-		}finally
-		{
-			restorePendingState();
-		}
-	}
-	
-	private void performAttack(LocalPlayer player, Entity target)
-	{
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
+		boolean wasSprinting = !inWaterOrLava && player.isSprinting();
+		boolean autoSprintWasEnabled = false;
+		
+		if(wasSprinting)
+		{
+			autoSprintWasEnabled = WURST.getHax().autoSprintHack.isEnabled();
+			if(autoSprintWasEnabled)
+				WURST.getHax().autoSprintHack.setEnabled(false);
+			
+			player.setSprinting(false);
+			sendSprintPacket(player, false);
+		}
+		
 		boolean wasWPressed = MC.options.keyUp.isDown();
-		if(wasWPressed && !wReleasedByBot)
+		if(wasWPressed)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			wReleasedByBot = true;
+			LockSupport.parkNanos(3_000_000L + random.nextInt(5_000_000));
 		}
 		
 		try
@@ -320,6 +249,15 @@ public final class TriggerBotHack extends Hack
 				IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 				wReleasedByBot = false;
 			}
+			
+			if(wasSprinting)
+			{
+				player.setSprinting(true);
+				sendSprintPacket(player, true);
+			}
+			
+			if(autoSprintWasEnabled)
+				WURST.getHax().autoSprintHack.setEnabled(true);
 		}
 		
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
@@ -329,18 +267,16 @@ public final class TriggerBotHack extends Hack
 		nextAttackTime = System.nanoTime() + delayNs;
 	}
 	
-	private void restorePendingState()
+	private void sendSprintPacket(LocalPlayer player, boolean sprinting)
 	{
-		if(pendingRestoreSprint && MC.player != null)
-		{
-			MC.player.setSprinting(true);
-			pendingRestoreSprint = false;
-		}
+		if(MC.getConnection() == null)
+			return;
 		
-		if(pendingRestoreAutoSprint)
-		{
-			WURST.getHax().autoSprintHack.setEnabled(true);
-			pendingRestoreAutoSprint = false;
-		}
+		ServerboundPlayerCommandPacket.Action action = sprinting
+			? ServerboundPlayerCommandPacket.Action.START_SPRINTING
+			: ServerboundPlayerCommandPacket.Action.STOP_SPRINTING;
+		
+		MC.getConnection()
+			.send(new ServerboundPlayerCommandPacket(player, action));
 	}
 }
