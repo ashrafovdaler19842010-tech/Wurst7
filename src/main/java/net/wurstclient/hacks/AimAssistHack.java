@@ -180,15 +180,30 @@ public final class AimAssistHack extends Hack
 		
 		stream = entityFilters.applyTo(stream);
 		
-		// Target Look
+		// Target Look — исправлено: создаём новый поток для проверки
 		if(targetLock.isChecked() && lockedTarget != null)
 		{
-			if(lockedTarget.isAlive()
-				&& MC.player.distanceTo(lockedTarget) <= 4.0F
-				&& stream.anyMatch(e -> e == lockedTarget))
+			boolean stillValid = lockedTarget.isAlive()
+				&& lockedTarget.level() == MC.level
+				&& MC.player.distanceTo(lockedTarget) <= 4.0F;
+			
+			if(stillValid)
 			{
-				target = lockedTarget;
-				return;
+				// Создаём новый поток для проверки, чтобы не потреблять основной
+				Stream<Entity> checkStream = EntityUtils
+					.getMeleeAttackableEntities()
+					.filter(e -> EntityUtils.distanceToHitboxSq(e) <= rangeSq)
+					.filter(fov.asEntityPredicate(this::getHorizontalAimPoint))
+					.filter(e -> !checkLOS.isChecked()
+						|| BlockUtils.hasLineOfSight(
+							getHorizontalAimPoint(e)));
+				checkStream = entityFilters.applyTo(checkStream);
+				
+				if(checkStream.anyMatch(e -> e == lockedTarget))
+				{
+					target = lockedTarget;
+					return;
+				}
 			}
 			
 			lockedTarget = null;
