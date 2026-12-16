@@ -7,6 +7,9 @@
  */
 package net.wurstclient.hacks;
 
+import java.util.Random;
+import java.util.concurrent.locks.LockSupport;
+
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
@@ -20,7 +23,6 @@ import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AttackRangeModeSetting;
 import net.wurstclient.settings.AttackSpeedRandomizationSetting;
-import net.wurstclient.settings.AttackSpeedSliderSetting;
 import net.wurstclient.settings.AttackSwingSetting;
 import net.wurstclient.settings.AttackSwingSetting.AttackSwing;
 import net.wurstclient.settings.CheckboxSetting;
@@ -42,8 +44,11 @@ public final class TriggerBotHack extends Hack
 	private final AttackRangeModeSetting rangeMode =
 		new AttackRangeModeSetting();
 	
-	private final AttackSpeedSliderSetting speed =
-		new AttackSpeedSliderSetting();
+	private final SliderSetting speedMin = new SliderSetting(
+		"Speed Min (CPS)", 1.8, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
+	
+	private final SliderSetting speedMax = new SliderSetting(
+		"Speed Max (CPS)", 1.9, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
 	
 	private final AttackSpeedRandomizationSetting speedRandMS =
 		new AttackSpeedRandomizationSetting();
@@ -76,7 +81,9 @@ public final class TriggerBotHack extends Hack
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
+	private final Random random = new Random();
 	private boolean simulatingMouseClick;
+	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
 	{
@@ -85,7 +92,8 @@ public final class TriggerBotHack extends Hack
 		
 		addSetting(range);
 		addSetting(rangeMode);
-		addSetting(speed);
+		addSetting(speedMin);
+		addSetting(speedMax);
 		addSetting(speedRandMS);
 		addSetting(attackSwing);
 		addSetting(waitForRotPacket);
@@ -108,7 +116,7 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		speed.resetTimer(speedRandMS.getValue());
+		nextAttackTime = 0L;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -139,8 +147,8 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onHandleInput()
 	{
-		speed.updateTimer();
-		if(!speed.isTimeToAttack())
+		long now = System.nanoTime();
+		if(now < nextAttackTime)
 			return;
 		
 		// don't attack when a container/inventory screen is open
@@ -169,19 +177,59 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		WURST.getHax().autoSwordHack.setSlot(target);
+		// === КРИТЫ ТОЛЬКО НА СУШЕ, В ВОДЕ/ЛАВЕ — ПО КУЛДАУНУ ===
+		boolean inWaterOrLava =
+			player.isInWater() || player.isUnderWater() || player.isInLava();
 		
-		if(simulateMouseClick.isChecked())
+		if(!inWaterOrLava)
 		{
-			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
-			simulatingMouseClick = true;
-			
-		}else
-		{
-			MC.gameMode.attack(player, target);
-			attackSwing.swing();
+			// На суше бьём только в падении (криты)
+			if(player.onGround() || player.isFallFlying()
+				|| player.fallDistance <= 0.0F)
+				return;
 		}
 		
-		speed.resetTimer(speedRandMS.getValue());
+		WURST.getHax().autoSwordHack.setSlot(target);
+		
+		// === ОТПУСКАНИЕ W НА 1-3 МС ПЕРЕД УДАРОМ ===
+		boolean wasWPressed = MC.options.keyUp.isDown();
+		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
+		
+		if(wasWPressed)
+		{
+			keyUp.simulatePress(false);
+			LockSupport.parkNanos(1_000_000L + random.nextInt(2_000_000));
+		}
+		
+		try
+		{
+			if(simulateMouseClick.isChecked())
+			{
+				IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
+				simulatingMouseClick = true;
+				
+			}else
+			{
+				MC.gameMode.attack(player, target);
+				attackSwing.swing();
+			}
+		}finally
+		{
+			// Возвращаем W только если он реально был зажат
+			if(wasWPressed)
+				keyUp.simulatePress(true);
+		}
+		
+		// === РАСЧЁТ СЛЕДУЮЩЕЙ АТАКИ (рандом между Min и Max CPS) ===
+		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
+		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
+		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
+		long delayNs = (long)(1_000_000_000.0 / chosenCps);
+		
+		if(speedRandMS.isChecked())
+			delayNs += (long)(random.nextDouble() * speedRandMS.getValue()
+				* 1_000_000.0);
+		
+		nextAttackTime = System.nanoTime() + delayNs;
 	}
 }
