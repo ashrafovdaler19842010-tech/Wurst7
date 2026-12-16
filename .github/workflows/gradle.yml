@@ -66,6 +66,13 @@ jobs:
     - name: Build
       run: ./gradlew build --stacktrace
 
+    - name: Upload jar
+      uses: actions/upload-artifact@v7
+      with:
+        name: wurst-client-jar
+        path: build/libs/*.jar
+        if-no-files-found: error
+
     - name: Upload to VirusTotal for analysis
       id: virustotal
       env:
@@ -76,8 +83,6 @@ jobs:
         vt_api_key: ${{ env.VIRUSTOTAL_API_KEY }}
         files: |
           ./build/libs/*.jar
-      # An error in this step means that the upload failed, not that a false
-      # positive was detected.
       continue-on-error: true
 
     - name: Add VirusTotal links to build summary
