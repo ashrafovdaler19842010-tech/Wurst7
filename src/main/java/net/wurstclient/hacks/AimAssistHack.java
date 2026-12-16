@@ -11,7 +11,10 @@ import java.util.Comparator;
 import java.util.stream.Stream;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.events.MouseUpdateListener;
 import net.wurstclient.events.PreMotionListener;
@@ -28,7 +31,6 @@ import net.wurstclient.settings.filters.*;
 import net.wurstclient.util.BlockUtils;
 import net.wurstclient.util.EntityUtils;
 import net.wurstclient.util.MouseAimController;
-import net.wurstclient.util.RotationUtils;
 import net.wurstclient.util.text.WText;
 
 public final class AimAssistHack extends Hack
@@ -164,16 +166,89 @@ public final class AimAssistHack extends Hack
 		double rangeSq = range.getValueSq();
 		Stream<Entity> stream = EntityUtils.getMeleeAttackableEntities()
 			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= rangeSq)
-			.filter(fov.asEntityPredicate(aimAt::getAimPoint))
+			.filter(fov.asEntityPredicate(this::getHorizontalAimPoint))
 			.filter(e -> !checkLOS.isChecked()
-				|| BlockUtils.hasLineOfSight(aimAt.getAimPoint(e)));
+				|| BlockUtils.hasLineOfSight(getHorizontalAimPoint(e)));
 		
 		stream = entityFilters.applyTo(stream);
 		
-		target = stream
-			.min(Comparator.comparingDouble(e -> RotationUtils
-				.getYawPitchDistanceToLookVec(aimAt.getAimPoint(e))))
-			.orElse(null);
+		target = stream.min(Comparator.comparingDouble(e -> {
+			float aimYaw = getHorizontalAimYaw(e);
+			return Math.abs(Mth.wrapDegrees(aimYaw - MC.player.getYRot()));
+		})).orElse(null);
+	}
+	
+	/**
+	 * Горизонтальная наводка: только Yaw, Pitch сохраняется текущим.
+	 * Целится между ближайшим углом хитбокса и его центром.
+	 */
+	private Vec3 getHorizontalAimPoint(Entity entity)
+	{
+		float targetYaw = getHorizontalAimYaw(entity);
+		float currentPitch = MC.player.getXRot();
+		
+		Vec3 eye = MC.player.getEyePosition();
+		AABB box = entity.getBoundingBox();
+		double centerX = (box.minX + box.maxX) * 0.5;
+		double centerY = (box.minY + box.maxY) * 0.5;
+		double centerZ = (box.minZ + box.maxZ) * 0.5;
+		double dist = eye.distanceTo(new Vec3(centerX, centerY, centerZ));
+		
+		double yawRad = Math.toRadians(targetYaw);
+		double pitchRad = Math.toRadians(currentPitch);
+		double cosPitch = Math.cos(pitchRad);
+		
+		Vec3 dir = new Vec3(-Math.sin(yawRad) * cosPitch,
+			-Math.sin(pitchRad), Math.cos(yawRad) * cosPitch);
+		
+		return eye.add(dir.scale(Math.max(dist, 0.01)));
+	}
+	
+	/**
+	 * Вычисляет целевой Yaw: ближайший угол хитбокса к текущему прицелу,
+	 * усреднённый с центром хитбокса (между краем и серединой).
+	 */
+	private float getHorizontalAimYaw(Entity entity)
+	{
+		Vec3 eye = MC.player.getEyePosition();
+		AABB box = entity.getBoundingBox();
+		
+		double centerX = (box.minX + box.maxX) * 0.5;
+		double centerZ = (box.minZ + box.maxZ) * 0.5;
+		
+		double dx = centerX - eye.x;
+		double dz = centerZ - eye.z;
+		float centerYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		
+		double[][] corners = {
+			{box.minX, box.minZ},
+			{box.minX, box.maxZ},
+			{box.maxX, box.minZ},
+			{box.maxX, box.maxZ}
+		};
+		
+		float minDelta = Float.MAX_VALUE;
+		float maxDelta = -Float.MAX_VALUE;
+		
+		for(double[] c : corners)
+		{
+			double cx = c[0] - eye.x;
+			double cz = c[1] - eye.z;
+			float cornerYaw = (float)Math.toDegrees(Math.atan2(-cx, cz));
+			float delta = Mth.wrapDegrees(cornerYaw - centerYaw);
+			if(delta < minDelta)
+				minDelta = delta;
+			if(delta > maxDelta)
+				maxDelta = delta;
+		}
+		
+		float relCurrent = Mth.wrapDegrees(MC.player.getYRot() - centerYaw);
+		float closestRel = Mth.clamp(relCurrent, minDelta, maxDelta);
+		
+		// Между краем хитбокса и серединой
+		float blendedRel = closestRel * 0.5F;
+		
+		return centerYaw + blendedRel;
 	}
 	
 	@Override
@@ -185,7 +260,8 @@ public final class AimAssistHack extends Hack
 			return;
 		}
 		
-		mouseAim.tick(aimAt.getAimPoint(target), rotationSpeed.getValueI());
+		mouseAim.tick(getHorizontalAimPoint(target),
+			rotationSpeed.getValueI());
 	}
 	
 	@Override
