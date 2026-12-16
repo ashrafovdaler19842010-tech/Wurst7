@@ -7,6 +7,8 @@
  */
 package net.wurstclient.hacks;
 
+import java.util.Random;
+
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
@@ -20,7 +22,6 @@ import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AttackRangeModeSetting;
 import net.wurstclient.settings.AttackSpeedRandomizationSetting;
-import net.wurstclient.settings.AttackSpeedSliderSetting;
 import net.wurstclient.settings.AttackSwingSetting;
 import net.wurstclient.settings.AttackSwingSetting.AttackSwing;
 import net.wurstclient.settings.CheckboxSetting;
@@ -42,8 +43,12 @@ public final class TriggerBotHack extends Hack
 	private final AttackRangeModeSetting rangeMode =
 		new AttackRangeModeSetting();
 	
-	private final AttackSpeedSliderSetting speed =
-		new AttackSpeedSliderSetting();
+	// Два слайдера скорости (CPS)
+	private final SliderSetting speedMin = new SliderSetting(
+		"Speed Min (CPS)", 1.8, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
+	
+	private final SliderSetting speedMax = new SliderSetting(
+		"Speed Max (CPS)", 1.9, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
 	
 	private final AttackSpeedRandomizationSetting speedRandMS =
 		new AttackSpeedRandomizationSetting();
@@ -78,6 +83,10 @@ public final class TriggerBotHack extends Hack
 	
 	private boolean simulatingMouseClick;
 	
+	// Таймер для CPS
+	private long lastAttackTime = 0L;
+	private final Random random = new Random();
+	
 	public TriggerBotHack()
 	{
 		super("TriggerBot");
@@ -85,7 +94,8 @@ public final class TriggerBotHack extends Hack
 		
 		addSetting(range);
 		addSetting(rangeMode);
-		addSetting(speed);
+		addSetting(speedMin);
+		addSetting(speedMax);
 		addSetting(speedRandMS);
 		addSetting(attackSwing);
 		addSetting(waitForRotPacket);
@@ -108,7 +118,7 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		speed.resetTimer(speedRandMS.getValue());
+		lastAttackTime = 0L;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -121,6 +131,11 @@ public final class TriggerBotHack extends Hack
 			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
 			simulatingMouseClick = false;
 		}
+		
+		// Защита от залипания W: если он был отпущен, вернуть
+		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
+		if(keyUp != null)
+			keyUp.simulatePress(MC.options.keyUp.isDown());
 		
 		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
@@ -139,8 +154,15 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onHandleInput()
 	{
-		speed.updateTimer();
-		if(!speed.isTimeToAttack())
+		long now = System.currentTimeMillis();
+		
+		// Расчёт случайной задержки между speedMin и speedMax (CPS)
+		double minCPS = Math.min(speedMin.getValue(), speedMax.getValue());
+		double maxCPS = Math.max(speedMin.getValue(), speedMax.getValue());
+		double chosenCPS = minCPS + random.nextDouble() * (maxCPS - minCPS);
+		long delayMs = (long)(1000.0 / chosenCPS);
+		
+		if(now - lastAttackTime < delayMs)
 			return;
 		
 		// don't attack when a container/inventory screen is open
@@ -169,7 +191,30 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
+		// === ТОЛЬКО КРИТЫ ===
+		// Должен быть в падении, не на земле, не в элитрах, не в воде/лаве
+		if(player.onGround() || player.isFallFlying()
+			|| player.fallDistance <= 0.0F || player.isInWater()
+			|| player.isInLava())
+			return;
+		
 		WURST.getHax().autoSwordHack.setSlot(target);
+		
+		// === ОТПУСКАНИЕ W НА 1-3 МС ===
+		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
+		boolean wasWPressed = keyUp != null && keyUp.isActuallyPressed();
+		
+		if(wasWPressed)
+		{
+			keyUp.simulatePress(false);
+			try
+			{
+				Thread.sleep(1 + random.nextInt(3)); // 1-3 мс
+			}catch(InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+		}
 		
 		if(simulateMouseClick.isChecked())
 		{
@@ -182,6 +227,9 @@ public final class TriggerBotHack extends Hack
 			attackSwing.swing();
 		}
 		
-		speed.resetTimer(speedRandMS.getValue());
+		if(wasWPressed)
+			keyUp.simulatePress(true);
+		
+		lastAttackTime = now;
 	}
 }
