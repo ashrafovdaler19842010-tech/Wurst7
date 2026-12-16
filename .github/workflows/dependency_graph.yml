@@ -3,7 +3,6 @@ name: Update Gradle Dependency Graph
 on:
   push:
     branches:
-    # Submitting dependency graph reports on non-default branches does nothing
     - "master"
     tags-ignore:
     - "**"
@@ -13,7 +12,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  # Needed by the dependency-submission action.
   contents: write
 
 jobs:
