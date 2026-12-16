@@ -8,6 +8,7 @@
 package net.wurstclient.hacks;
 
 import java.util.Random;
+import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
@@ -43,7 +44,6 @@ public final class TriggerBotHack extends Hack
 	private final AttackRangeModeSetting rangeMode =
 		new AttackRangeModeSetting();
 	
-	// Два слайдера скорости (CPS)
 	private final SliderSetting speedMin = new SliderSetting(
 		"Speed Min (CPS)", 1.8, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
 	
@@ -81,11 +81,10 @@ public final class TriggerBotHack extends Hack
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
-	private boolean simulatingMouseClick;
-	
-	// Таймер для CPS
-	private long lastAttackTime = 0L;
 	private final Random random = new Random();
+	private boolean simulatingMouseClick;
+	private boolean wReleasedByBot;
+	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
 	{
@@ -108,7 +107,6 @@ public final class TriggerBotHack extends Hack
 	@Override
 	protected void onEnable()
 	{
-		// disable other killauras
 		WURST.getHax().clickAuraHack.setEnabled(false);
 		WURST.getHax().crystalAuraHack.setEnabled(false);
 		WURST.getHax().fightBotHack.setEnabled(false);
@@ -118,7 +116,8 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		lastAttackTime = 0L;
+		nextAttackTime = 0L;
+		wReleasedByBot = false;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -132,10 +131,11 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		// Защита от залипания W: если он был отпущен, вернуть
-		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
-		if(keyUp != null)
-			keyUp.simulatePress(MC.options.keyUp.isDown());
+		if(wReleasedByBot)
+		{
+			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
+			wReleasedByBot = false;
+		}
 		
 		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
@@ -154,18 +154,16 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onHandleInput()
 	{
-		long now = System.currentTimeMillis();
+		if(wReleasedByBot)
+		{
+			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
+			wReleasedByBot = false;
+		}
 		
-		// Расчёт случайной задержки между speedMin и speedMax (CPS)
-		double minCPS = Math.min(speedMin.getValue(), speedMax.getValue());
-		double maxCPS = Math.max(speedMin.getValue(), speedMax.getValue());
-		double chosenCPS = minCPS + random.nextDouble() * (maxCPS - minCPS);
-		long delayMs = (long)(1000.0 / chosenCPS);
-		
-		if(now - lastAttackTime < delayMs)
+		long now = System.nanoTime();
+		if(now < nextAttackTime)
 			return;
 		
-		// don't attack when a container/inventory screen is open
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
 		
@@ -191,45 +189,56 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		// === ТОЛЬКО КРИТЫ ===
-		// Должен быть в падении, не на земле, не в элитрах, не в воде/лаве
-		if(player.onGround() || player.isFallFlying()
-			|| player.fallDistance <= 0.0F || player.isInWater()
-			|| player.isInLava())
-			return;
+		// В воде/лаве криты невозможны — бьём просто по кулдауну.
+		// На суше — только в падении (криты).
+		boolean inWaterOrLava =
+			player.isInWater() || player.isUnderWater() || player.isInLava();
+		
+		if(!inWaterOrLava)
+		{
+			if(player.onGround() || player.isFallFlying()
+				|| player.fallDistance <= 0.0F)
+				return;
+		}
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		// === ОТПУСКАНИЕ W НА 1-3 МС ===
-		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
-		boolean wasWPressed = keyUp != null && keyUp.isActuallyPressed();
-		
+		// Отпускаем W на 1-3 мс только если он реально был зажат
+		boolean wasWPressed = MC.options.keyUp.isDown();
 		if(wasWPressed)
 		{
-			keyUp.simulatePress(false);
-			try
+			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
+			wReleasedByBot = true;
+			LockSupport.parkNanos(1_000_000L + random.nextInt(2_000_000));
+		}
+		
+		try
+		{
+			if(simulateMouseClick.isChecked())
 			{
-				Thread.sleep(1 + random.nextInt(3)); // 1-3 мс
-			}catch(InterruptedException e)
+				IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
+				simulatingMouseClick = true;
+				
+			}else
 			{
-				Thread.currentThread().interrupt();
+				MC.gameMode.attack(player, target);
+				attackSwing.swing();
+			}
+		}finally
+		{
+			if(wReleasedByBot)
+			{
+				IKeyMapping.get(MC.options.keyUp).simulatePress(true);
+				wReleasedByBot = false;
 			}
 		}
 		
-		if(simulateMouseClick.isChecked())
-		{
-			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
-			simulatingMouseClick = true;
-			
-		}else
-		{
-			MC.gameMode.attack(player, target);
-			attackSwing.swing();
-		}
+		// Рандом CPS между Speed Min и Speed Max (1.8 - 1.9)
+		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
+		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
+		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
+		long delayNs = (long)(1_000_000_000.0 / chosenCps);
 		
-		if(wasWPressed)
-			keyUp.simulatePress(true);
-		
-		lastAttackTime = now;
+		nextAttackTime = System.nanoTime() + delayNs;
 	}
 }
