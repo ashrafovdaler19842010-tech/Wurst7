@@ -8,7 +8,6 @@
 package net.wurstclient.hacks;
 
 import java.util.Random;
-import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
@@ -92,8 +91,9 @@ public final class TriggerBotHack extends Hack
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
 	private boolean wReleasedByBot;
-	private boolean wasSprinting;
-	private boolean autoSprintWasEnabled;
+	private boolean pendingRestoreSprint;
+	private boolean pendingRestoreAutoSprint;
+	private Entity pendingTarget;
 	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
@@ -129,8 +129,9 @@ public final class TriggerBotHack extends Hack
 		
 		nextAttackTime = 0L;
 		wReleasedByBot = false;
-		wasSprinting = false;
-		autoSprintWasEnabled = false;
+		pendingRestoreSprint = false;
+		pendingRestoreAutoSprint = false;
+		pendingTarget = null;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -150,17 +151,8 @@ public final class TriggerBotHack extends Hack
 			wReleasedByBot = false;
 		}
 		
-		if(wasSprinting && MC.player != null)
-		{
-			MC.player.setSprinting(true);
-			wasSprinting = false;
-		}
-		
-		if(autoSprintWasEnabled)
-		{
-			WURST.getHax().autoSprintHack.setEnabled(true);
-			autoSprintWasEnabled = false;
-		}
+		restorePendingState();
+		pendingTarget = null;
 		
 		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
@@ -169,11 +161,16 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onPreMotion()
 	{
-		if(!simulatingMouseClick)
+		if(simulatingMouseClick)
+		{
+			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
+			simulatingMouseClick = false;
+		}
+		
+		if(pendingTarget == null)
 			return;
 		
-		IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
-		simulatingMouseClick = false;
+		doPendingAttack();
 	}
 	
 	@Override
@@ -184,6 +181,9 @@ public final class TriggerBotHack extends Hack
 			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 			wReleasedByBot = false;
 		}
+		
+		if(pendingTarget != null)
+			return;
 		
 		long now = System.nanoTime();
 		if(now < nextAttackTime)
@@ -196,7 +196,6 @@ public final class TriggerBotHack extends Hack
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
-		// Only Sword / Mace — проверка через тег мечей и класс булавы
 		if(onlySword.isChecked()
 			&& !player.getMainHandItem().is(ItemTags.SWORDS)
 			&& !(player.getMainHandItem().getItem() instanceof MaceItem))
@@ -220,8 +219,6 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		// В воде/лаве криты невозможны — бьём просто по кулдауну.
-		// На суше — только в падении (криты).
 		boolean inWaterOrLava =
 			player.isInWater() || player.isUnderWater() || player.isInLava();
 		
@@ -232,30 +229,75 @@ public final class TriggerBotHack extends Hack
 				return;
 		}
 		
-		WURST.getHax().autoSwordHack.setSlot(target);
-		
-		// Временно отключаем AutoSprint, если он включён, чтобы не мешал
-		autoSprintWasEnabled = WURST.getHax().autoSprintHack.isEnabled();
-		if(autoSprintWasEnabled)
-			WURST.getHax().autoSprintHack.setEnabled(false);
-		
-		// Сброс спринта для 100% крита (с задержкой 4-9 мс и рандомом)
-		wasSprinting = player.isSprinting();
-		if(wasSprinting)
+		if(!inWaterOrLava && player.isSprinting())
 		{
+			pendingTarget = target;
+			pendingRestoreSprint = true;
 			player.setSprinting(false);
-			LockSupport.parkNanos(4_000_000L + random.nextInt(5_000_000));
-			// Повторный сброс на всякий случай (если что-то успело вернуть спринт)
-			player.setSprinting(false);
+			
+			pendingRestoreAutoSprint =
+				WURST.getHax().autoSprintHack.isEnabled();
+			if(pendingRestoreAutoSprint)
+				WURST.getHax().autoSprintHack.setEnabled(false);
+			
+			if(MC.options.keyUp.isDown())
+			{
+				IKeyMapping.get(MC.options.keyUp).simulatePress(false);
+				wReleasedByBot = true;
+			}
+			return;
 		}
 		
-		// Отпускаем W на 4-9 мс только если он реально был зажат
+		performAttack(player, target);
+	}
+	
+	private void doPendingAttack()
+	{
+		Entity target = pendingTarget;
+		pendingTarget = null;
+		
+		LocalPlayer player = MC.player;
+		
+		boolean valid = player != null && target != null && target.isAlive()
+			&& MC.hitResult instanceof EntityHitResult hit
+			&& hit.getEntity() == target;
+		
+		if(valid)
+		{
+			Vec3 hitPoint = hit.getLocation();
+			valid = rangeMode.getDistanceSq(target, hitPoint) <= range
+				.getValueSq();
+		}
+		
+		if(valid)
+		{
+			boolean inWaterOrLava = player.isInWater()
+				|| player.isUnderWater() || player.isInLava();
+			if(!inWaterOrLava && (player.onGround() || player.isFallFlying()
+				|| player.fallDistance <= 0.0F))
+				valid = false;
+		}
+		
+		try
+		{
+			if(valid)
+				performAttack(player, target);
+			
+		}finally
+		{
+			restorePendingState();
+		}
+	}
+	
+	private void performAttack(LocalPlayer player, Entity target)
+	{
+		WURST.getHax().autoSwordHack.setSlot(target);
+		
 		boolean wasWPressed = MC.options.keyUp.isDown();
-		if(wasWPressed)
+		if(wasWPressed && !wReleasedByBot)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			wReleasedByBot = true;
-			LockSupport.parkNanos(4_000_000L + random.nextInt(5_000_000));
 		}
 		
 		try
@@ -270,6 +312,7 @@ public final class TriggerBotHack extends Hack
 				MC.gameMode.attack(player, target);
 				attackSwing.swing();
 			}
+			
 		}finally
 		{
 			if(wReleasedByBot)
@@ -277,26 +320,27 @@ public final class TriggerBotHack extends Hack
 				IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 				wReleasedByBot = false;
 			}
-			
-			if(wasSprinting)
-			{
-				player.setSprinting(true);
-				wasSprinting = false;
-			}
-			
-			if(autoSprintWasEnabled)
-			{
-				WURST.getHax().autoSprintHack.setEnabled(true);
-				autoSprintWasEnabled = false;
-			}
 		}
 		
-		// Рандом CPS между Speed Min и Speed Max
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
 		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
 		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
 		long delayNs = (long)(1_000_000_000.0 / chosenCps);
-		
 		nextAttackTime = System.nanoTime() + delayNs;
+	}
+	
+	private void restorePendingState()
+	{
+		if(pendingRestoreSprint && MC.player != null)
+		{
+			MC.player.setSprinting(true);
+			pendingRestoreSprint = false;
+		}
+		
+		if(pendingRestoreAutoSprint)
+		{
+			WURST.getHax().autoSprintHack.setEnabled(true);
+			pendingRestoreAutoSprint = false;
+		}
 	}
 }
