@@ -12,8 +12,8 @@ import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
@@ -187,9 +187,9 @@ public final class TriggerBotHack extends Hack
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
-		// Only Sword
+		// Only Sword — проверка через тег предметов, а не через SwordItem
 		if(onlySword.isChecked()
-			&& !(player.getMainHandItem().getItem() instanceof SwordItem))
+			&& !player.getMainHandItem().is(ItemTags.SWORDS))
 			return;
 		
 		if(!(MC.hitResult instanceof EntityHitResult hit))
@@ -266,7 +266,6 @@ public final class TriggerBotHack extends Hack
 			}
 		}
 		
-		// Рандом CPS между Speed Min и Speed Max
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
 		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
 		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
