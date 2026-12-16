@@ -14,6 +14,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
@@ -61,8 +62,8 @@ public final class TriggerBotHack extends Hack
 		new WaitForRotPacketSetting();
 	
 	private final CheckboxSetting onlySword = new CheckboxSetting(
-		"Only Sword",
-		"Attacks only while holding a sword.\n\n"
+		"Only Sword / Mace",
+		"Attacks only while holding a sword or a mace.\n\n"
 			+ "Useful if you don't want to accidentally hit with other items.",
 		false);
 	
@@ -92,6 +93,7 @@ public final class TriggerBotHack extends Hack
 	private boolean simulatingMouseClick;
 	private boolean wReleasedByBot;
 	private boolean wasSprinting;
+	private boolean autoSprintWasEnabled;
 	private long nextAttackTime = 0L;
 	
 	public TriggerBotHack()
@@ -128,6 +130,7 @@ public final class TriggerBotHack extends Hack
 		nextAttackTime = 0L;
 		wReleasedByBot = false;
 		wasSprinting = false;
+		autoSprintWasEnabled = false;
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -151,6 +154,12 @@ public final class TriggerBotHack extends Hack
 		{
 			MC.player.setSprinting(true);
 			wasSprinting = false;
+		}
+		
+		if(autoSprintWasEnabled)
+		{
+			WURST.getHax().autoSprintHack.setEnabled(true);
+			autoSprintWasEnabled = false;
 		}
 		
 		EVENTS.remove(PreMotionListener.class, this);
@@ -187,9 +196,10 @@ public final class TriggerBotHack extends Hack
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
-		// Only Sword — проверка через тег предметов
+		// Only Sword / Mace — проверка через тег мечей и класс булавы
 		if(onlySword.isChecked()
-			&& !player.getMainHandItem().is(ItemTags.SWORDS))
+			&& !player.getMainHandItem().is(ItemTags.SWORDS)
+			&& !(player.getMainHandItem().getItem() instanceof MaceItem))
 			return;
 		
 		if(!(MC.hitResult instanceof EntityHitResult hit))
@@ -210,6 +220,8 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
+		// В воде/лаве криты невозможны — бьём просто по кулдауну.
+		// На суше — только в падении (криты).
 		boolean inWaterOrLava =
 			player.isInWater() || player.isUnderWater() || player.isInLava();
 		
@@ -222,21 +234,28 @@ public final class TriggerBotHack extends Hack
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		// Сброс спринта для крита
+		// Временно отключаем AutoSprint, если он включён, чтобы не мешал
+		autoSprintWasEnabled = WURST.getHax().autoSprintHack.isEnabled();
+		if(autoSprintWasEnabled)
+			WURST.getHax().autoSprintHack.setEnabled(false);
+		
+		// Сброс спринта для 100% крита (с задержкой 4-9 мс и рандомом)
 		wasSprinting = player.isSprinting();
 		if(wasSprinting)
 		{
 			player.setSprinting(false);
-			LockSupport.parkNanos(2_000_000L + random.nextInt(2_000_000));
+			LockSupport.parkNanos(4_000_000L + random.nextInt(5_000_000));
+			// Повторный сброс на всякий случай (если что-то успело вернуть спринт)
+			player.setSprinting(false);
 		}
 		
-		// Отпускаем W на 2-4 мс только если он реально был зажат
+		// Отпускаем W на 4-9 мс только если он реально был зажат
 		boolean wasWPressed = MC.options.keyUp.isDown();
 		if(wasWPressed)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			wReleasedByBot = true;
-			LockSupport.parkNanos(2_000_000L + random.nextInt(2_000_000));
+			LockSupport.parkNanos(4_000_000L + random.nextInt(5_000_000));
 		}
 		
 		try
@@ -264,8 +283,15 @@ public final class TriggerBotHack extends Hack
 				player.setSprinting(true);
 				wasSprinting = false;
 			}
+			
+			if(autoSprintWasEnabled)
+			{
+				WURST.getHax().autoSprintHack.setEnabled(true);
+				autoSprintWasEnabled = false;
+			}
 		}
 		
+		// Рандом CPS между Speed Min и Speed Max
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
 		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
 		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
