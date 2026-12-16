@@ -12,7 +12,7 @@ import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -187,7 +187,7 @@ public final class TriggerBotHack extends Hack
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
-		// Only Sword — проверка через тег предметов, а не через SwordItem
+		// Only Sword — проверка через тег предметов
 		if(onlySword.isChecked()
 			&& !player.getMainHandItem().is(ItemTags.SWORDS))
 			return;
