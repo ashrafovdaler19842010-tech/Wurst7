@@ -63,6 +63,12 @@ public final class AimAssistHack extends Hack
 		new CheckboxSetting("Aim while blocking",
 			"description.wurst.setting.aimassist.aim_while_blocking", true);
 	
+	private final CheckboxSetting targetLock = new CheckboxSetting(
+		"Target Look",
+		"Locks onto the nearest target and doesn't switch until it dies,"
+			+ " goes out of range (4 blocks), or you toggle AimAssist off/on.",
+		false);
+	
 	private final EntityFilterList entityFilters =
 		new EntityFilterList(FilterPlayersSetting.genericCombat(false),
 			FilterCreativeSetting.genericCombat(true),
@@ -96,6 +102,7 @@ public final class AimAssistHack extends Hack
 	
 	private final MouseAimController mouseAim = new MouseAimController();
 	private Entity target;
+	private Entity lockedTarget;
 	
 	public AimAssistHack()
 	{
@@ -109,6 +116,7 @@ public final class AimAssistHack extends Hack
 		addSetting(ignoreMouseInput);
 		addSetting(checkLOS);
 		addSetting(aimWhileBlocking);
+		addSetting(targetLock);
 		
 		entityFilters.forEach(this::addSetting);
 	}
@@ -126,6 +134,7 @@ public final class AimAssistHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
+		lockedTarget = null;
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(MouseUpdateListener.class, this);
@@ -138,6 +147,7 @@ public final class AimAssistHack extends Hack
 		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(MouseUpdateListener.class, this);
 		target = null;
+		lockedTarget = null;
 		mouseAim.reset();
 	}
 	
@@ -170,10 +180,27 @@ public final class AimAssistHack extends Hack
 		
 		stream = entityFilters.applyTo(stream);
 		
+		// Target Look
+		if(targetLock.isChecked() && lockedTarget != null)
+		{
+			if(lockedTarget.isAlive()
+				&& MC.player.distanceTo(lockedTarget) <= 4.0F
+				&& stream.anyMatch(e -> e == lockedTarget))
+			{
+				target = lockedTarget;
+				return;
+			}
+			
+			lockedTarget = null;
+		}
+		
 		target = stream.min(Comparator.comparingDouble(e -> {
 			float aimYaw = getHorizontalAimYaw(e);
 			return Math.abs(Mth.wrapDegrees(aimYaw - MC.player.getYRot()));
 		})).orElse(null);
+		
+		if(targetLock.isChecked() && target != null)
+			lockedTarget = target;
 	}
 	
 	private Vec3 getHorizontalAimPoint(Entity entity)
