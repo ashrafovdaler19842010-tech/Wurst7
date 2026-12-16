@@ -12,7 +12,6 @@ import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.MaceItem;
@@ -208,25 +207,13 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		boolean wasSprinting = !inWaterOrLava && player.isSprinting();
-		boolean autoSprintWasEnabled = false;
-		
-		if(wasSprinting)
-		{
-			autoSprintWasEnabled = WURST.getHax().autoSprintHack.isEnabled();
-			if(autoSprintWasEnabled)
-				WURST.getHax().autoSprintHack.setEnabled(false);
-			
-			player.setSprinting(false);
-			sendSprintPacket(player, false);
-		}
-		
+		// Физически отпускаем W на 3-5 мс, даже если он нажат
 		boolean wasWPressed = MC.options.keyUp.isDown();
 		if(wasWPressed)
 		{
 			IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			wReleasedByBot = true;
-			LockSupport.parkNanos(3_000_000L + random.nextInt(5_000_000));
+			LockSupport.parkNanos(3_000_000L + random.nextInt(2_000_000));
 		}
 		
 		try
@@ -249,15 +236,6 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 				IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 				wReleasedByBot = false;
 			}
-			
-			if(wasSprinting)
-			{
-				player.setSprinting(true);
-				sendSprintPacket(player, true);
-			}
-			
-			if(autoSprintWasEnabled)
-				WURST.getHax().autoSprintHack.setEnabled(true);
 		}
 		
 		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
@@ -265,18 +243,5 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
 		long delayNs = (long)(1_000_000_000.0 / chosenCps);
 		nextAttackTime = System.nanoTime() + delayNs;
-	}
-	
-	private void sendSprintPacket(LocalPlayer player, boolean sprinting)
-	{
-		if(MC.getConnection() == null)
-			return;
-		
-		ServerboundPlayerCommandPacket.Action action = sprinting
-			? ServerboundPlayerCommandPacket.Action.START_SPRINTING
-			: ServerboundPlayerCommandPacket.Action.STOP_SPRINTING;
-		
-		MC.getConnection()
-			.send(new ServerboundPlayerCommandPacket(player, action));
 	}
 }
