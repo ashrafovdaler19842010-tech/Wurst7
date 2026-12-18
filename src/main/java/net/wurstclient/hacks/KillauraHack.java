@@ -49,7 +49,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		new SliderSetting("Attack Range", 3.0, 1.0, 6.0, 0.05,
 			ValueDisplay.DECIMAL);
 	
-	private final SliderSetting aimRange = new SliderSetting("Aim Range", 6.0,
+	private final SliderSetting aimRange = new SliderSetting("Aim Range", 10.0,
 		1.0, 10.0, 0.05, ValueDisplay.DECIMAL);
 	
 	private final SliderSetting critMin = new SliderSetting(
@@ -262,8 +262,9 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	private void redirectMovement(LocalPlayer player, Vec3 aim)
 	{
-		Vec3 d = player.getDeltaMovement();
-		double hSpeed = Math.sqrt(d.x * d.x + d.z * d.z);
+		Vec3 velocity = player.getDeltaMovement();
+		double hSpeed = Math.sqrt(velocity.x * velocity.x
+			+ velocity.z * velocity.z);
 		if(hSpeed < 0.05)
 			return;
 		
@@ -273,8 +274,14 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(len < 0.001)
 			return;
 		
-		player.setDeltaMovement((dx / len) * hSpeed, d.y,
+		Vec3 desired = new Vec3((dx / len) * hSpeed, velocity.y,
 			(dz / len) * hSpeed);
+		
+		// Плавная коррекция, чтобы не флагать резкие изменения скорости
+		Vec3 current = player.getDeltaMovement();
+		double k = 0.25;
+		player.setDeltaMovement(current.x + (desired.x - current.x) * k,
+			current.y, current.z + (desired.z - current.z) * k);
 	}
 	
 	@Override
