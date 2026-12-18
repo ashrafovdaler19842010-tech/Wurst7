@@ -7,13 +7,17 @@
  */
 package net.wurstclient.hacks;
 
+import java.util.Random;
 import java.util.stream.Stream;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
@@ -25,8 +29,6 @@ import net.wurstclient.settings.AimAtSetting;
 import net.wurstclient.settings.AimAtSetting.AimAt;
 import net.wurstclient.settings.AttackPrioritySetting;
 import net.wurstclient.settings.AttackPrioritySetting.AttackPriority;
-import net.wurstclient.settings.AttackSpeedRandomizationSetting;
-import net.wurstclient.settings.AttackSpeedSliderSetting;
 import net.wurstclient.settings.AttackSwingSetting;
 import net.wurstclient.settings.AttackSwingSetting.AttackSwing;
 import net.wurstclient.settings.CheckboxSetting;
@@ -38,22 +40,30 @@ import net.wurstclient.settings.filterlists.EntityFilterList;
 import net.wurstclient.util.BlockUtils;
 import net.wurstclient.util.EntityUtils;
 import net.wurstclient.util.RenderUtils;
+import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"kill aura", "ForceField", "force field", "CrystalAura",
-	"crystal aura", "AutoCrystal", "auto crystal"})
+	"crystal aura", "AutoCrystal", "auto crystal", "crit aura"})
 public final class KillauraHack extends Hack implements UpdateListener,
 	PreMotionListener, HandleInputListener, RenderListener
 {
-	private final SliderSetting range = new SliderSetting("Range",
-		"Determines how far Killaura will reach to attack entities.\n"
-			+ "Anything that is further away than the specified value will not be attacked.",
-		5, 1, 10, 0.05, ValueDisplay.DECIMAL);
+	private final SliderSetting attackRange = new SliderSetting("Attack Range",
+		"Максимальная дистанция для удара.\n"
+			+ "Должна быть не больше 3 блоков для легитимных критов.",
+		3.0, 1.0, 6.0, 0.05, ValueDisplay.DECIMAL);
 	
-	private final AttackSpeedSliderSetting speed =
-		new AttackSpeedSliderSetting();
+	private final SliderSetting aimRange = new SliderSetting("Aim Range",
+		"Максимальная дистанция для наводки и выбора цели.\n"
+			+ "Может быть больше дистанции атаки.", 6.0, 1.0, 10.0, 0.05,
+		ValueDisplay.DECIMAL);
 	
-	private final AttackSpeedRandomizationSetting speedRandMS =
-		new AttackSpeedRandomizationSetting();
+	private final SliderSetting critMin = new SliderSetting("Crit Cooldown Min",
+		"Минимальная готовность атаки для крита.", 0.89, 0.75, 1.0, 0.01,
+		ValueDisplay.DECIMAL);
+	
+	private final SliderSetting critMax = new SliderSetting("Crit Cooldown Max",
+		"Максимальная готовность атаки для крита.", 0.93, 0.75, 1.0, 0.01,
+		ValueDisplay.DECIMAL);
 	
 	private final AttackPrioritySetting priority =
 		AttackPrioritySetting.withoutAngleDistOption(
@@ -81,20 +91,26 @@ public final class KillauraHack extends Hack implements UpdateListener,
 				+ "Slower but can help with anti-cheat plugins.",
 			false);
 	
+	private final CheckboxSetting onlySword = new CheckboxSetting("Only Sword",
+		"Атаковать только при наличии меча в руке.", true);
+	
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
+	private final Random random = new Random();
 	private Entity target;
 	private Entity renderTarget;
+	private int rotationTicks;
 	
 	public KillauraHack()
 	{
 		super("Killaura");
 		setCategory(Category.COMBAT);
 		
-		addSetting(range);
-		addSetting(speed);
-		addSetting(speedRandMS);
+		addSetting(attackRange);
+		addSetting(aimRange);
+		addSetting(critMin);
+		addSetting(critMax);
 		addSetting(priority);
 		addSetting(fov);
 		addSetting(aimAt);
@@ -102,6 +118,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		addSetting(damageIndicator);
 		addSetting(pauseOnContainers);
 		addSetting(checkLOS);
+		addSetting(onlySword);
 		
 		entityFilters.forEach(this::addSetting);
 	}
@@ -120,7 +137,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		speed.resetTimer(speedRandMS.getValue());
+		rotationTicks = 0;
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
@@ -144,27 +161,54 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	{
 		target = null;
 		renderTarget = null;
-		speed.updateTimer();
 		
 		if(pauseOnContainers.shouldPause())
 			return;
 		
-		double rangeSq = range.getValueSq();
+		LocalPlayer player = MC.player;
+		if(player == null)
+			return;
+		
+		if(onlySword.isChecked()
+			&& !player.getMainHandItem().is(ItemTags.SWORDS))
+			return;
+		
+		double aimRangeSq = aimRange.getValueSq();
+		double attackRangeSq = attackRange.getValueSq();
+		
 		Stream<Entity> stream = EntityUtils.getMeleeAttackableEntities()
-			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= rangeSq)
+			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= aimRangeSq)
 			.filter(fov.asEntityPredicate(aimAt::getAimPoint))
 			.filter(e -> !checkLOS.isChecked()
 				|| BlockUtils.hasLineOfSight(aimAt.getAimPoint(e)));
 		
 		stream = entityFilters.applyTo(stream);
 		
-		target =
-			stream.min(priority.getComparator(aimAt::getAimPoint)).orElse(null);
+		target = stream.min(priority.getComparator(aimAt::getAimPoint))
+			.orElse(null);
 		renderTarget = target;
 		if(target == null)
 			return;
 		
+		if(EntityUtils.distanceToHitboxSq(target) > attackRangeSq)
+			return;
+		
 		WURST.getHax().autoSwordHack.setSlot(target);
+		
+		// Коррекция движения: двигаемся в сторону цели, не меняя yaw камеры
+		Vec3 aimPoint = aimAt.getAimPoint(target);
+		Vec3 eye = player.getEyePosition();
+		double dx = aimPoint.x - eye.x;
+		double dz = aimPoint.z - eye.z;
+		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		float yawDiff = (float)Math.toRadians(
+			RotationUtils.wrapDegrees(targetYaw - player.getYRot()));
+		
+		if(player.input != null)
+		{
+			player.input.leftImpulse = (float)(-Math.sin(yawDiff));
+			player.input.forwardImpulse = (float)Math.cos(yawDiff);
+		}
 	}
 	
 	@Override
@@ -173,13 +217,35 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(target == null)
 			return;
 		
-		if(!speed.isTimeToAttack())
-		{
-			target = null;
+		LocalPlayer player = MC.player;
+		if(player == null)
 			return;
-		}
 		
-		WURST.getRotationFaker().faceVectorPacket(aimAt.getAimPoint(target));
+		boolean falling = !player.onGround() && player.fallDistance > 0.0F;
+		double charge = player.getAttackStrengthScale(0.5F);
+		double min = Math.min(critMin.getValue(), critMax.getValue());
+		double max = Math.max(critMin.getValue(), critMax.getValue());
+		boolean critWindow = falling && charge >= min && charge <= max;
+		
+		if(critWindow)
+		{
+			// В окне крита смотрим на цель
+			WURST.getRotationFaker().faceVectorPacket(aimAt.getAimPoint(target));
+			
+		}else
+		{
+			// Вне окна крита: голова вверх и быстро крутится
+			rotationTicks++;
+			float yaw = (rotationTicks * 47.0F) % 360.0F;
+			float pitch = -90.0F;
+			Vec3 look = new Vec3(
+				-Math.sin(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch)),
+				-Math.sin(Math.toRadians(pitch)),
+				Math.cos(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch))
+			);
+			WURST.getRotationFaker().faceVectorPacket(
+				player.getEyePosition().add(look));
+		}
 	}
 	
 	@Override
@@ -188,11 +254,25 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(target == null)
 			return;
 		
-		MC.gameMode.attack(MC.player, target);
+		LocalPlayer player = MC.player;
+		if(player == null)
+			return;
+		
+		boolean falling = !player.onGround() && player.fallDistance > 0.0F;
+		double charge = player.getAttackStrengthScale(0.5F);
+		double min = Math.min(critMin.getValue(), critMax.getValue());
+		double max = Math.max(critMin.getValue(), critMax.getValue());
+		
+		if(!falling || charge < min || charge > max)
+			return;
+		
+		// Резкая наводка на цель прямо перед ударом
+		WURST.getRotationFaker().faceVectorPacket(aimAt.getAimPoint(target));
+		
+		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		
 		target = null;
-		speed.resetTimer(speedRandMS.getValue());
 	}
 	
 	@Override
