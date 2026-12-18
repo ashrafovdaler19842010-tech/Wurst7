@@ -1,23 +1,31 @@
 pluginManagement {
-    repositories {
-        maven {
-            name = 'Fabric'
-            url = 'https://maven.fabricmc.net/'
-        }
-        mavenCentral()
-        gradlePluginPortal()
-        exclusiveContent {
-            forRepository {
-                maven {
-                    name = 'WIMods'
-                    url = 'https://maven.wimods.net/releases'
-                }
-            }
-            filter {
-                includeGroupByRegex 'net\\.wimods(\\..*)?'
-            }
-        }
-    }
+	repositories {
+		maven {
+			name = 'Fabric'
+			url = 'https://maven.fabricmc.net/'
+		}
+		maven {
+			name = 'Google Maven Central Mirror'
+			url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+		}
+		maven {
+			name = 'Aliyun Mirror'
+			url = 'https://maven.aliyun.com/repository/public'
+		}
+		mavenCentral()
+		gradlePluginPortal()
+		exclusiveContent {
+			forRepository {
+				maven {
+					name = 'WIMods'
+					url = 'https://maven.wimods.net/releases'
+				}
+			}
+			filter {
+				includeGroupByRegex 'net\\.wimods(\\..*)?'
+			}
+		}
+	}
 }
 
 rootProject.name = 'Wurst7'
