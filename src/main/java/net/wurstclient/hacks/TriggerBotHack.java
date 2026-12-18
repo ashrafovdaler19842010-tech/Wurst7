@@ -216,7 +216,6 @@ public final class TriggerBotHack extends Hack
 		
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
-		double max = Math.max(cooldownMin.getValue(), cooldownMax.getValue());
 		
 		if(inWater)
 		{
@@ -230,8 +229,6 @@ public final class TriggerBotHack extends Hack
 		{
 			if(falling && !hasAttackedInJump)
 			{
-				// Если заряд в окне — бьём. Если перескочил выше max —
-				// всё равно бьём, чтобы не пропустить крит.
 				if(charge < min)
 					return;
 				
