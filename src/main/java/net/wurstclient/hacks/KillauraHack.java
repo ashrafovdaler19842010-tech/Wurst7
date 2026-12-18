@@ -14,6 +14,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
@@ -195,19 +196,19 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		// Коррекция движения: двигаемся в сторону цели, не меняя yaw камеры
+		// Коррекция движения: подталкиваем игрока в сторону цели
 		Vec3 aimPoint = aimAt.getAimPoint(target);
 		Vec3 eye = player.getEyePosition();
 		double dx = aimPoint.x - eye.x;
 		double dz = aimPoint.z - eye.z;
-		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float yawDiff = (float)Math.toRadians(
-			RotationUtils.wrapDegrees(targetYaw - player.getYRot()));
-		
-		if(player.input != null)
+		double dist = Math.sqrt(dx * dx + dz * dz);
+		if(dist > 0.1)
 		{
-			player.input.leftImpulse = (float)(-Math.sin(yawDiff));
-			player.input.forwardImpulse = (float)Math.cos(yawDiff);
+			Vec3 delta = player.getDeltaMovement();
+			double speed = 0.2;
+			player.setDeltaMovement(
+				delta.x * 0.5 + (dx / dist) * speed, delta.y,
+				delta.z * 0.5 + (dz / dist) * speed);
 		}
 	}
 	
@@ -234,17 +235,17 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			
 		}else
 		{
-			// Вне окна крита: голова вверх и быстро крутится
+			// Вне окна крита: хаотично крутим головой вверх
 			rotationTicks++;
-			float yaw = (rotationTicks * 47.0F) % 360.0F;
-			float pitch = -90.0F;
+			float yaw = (float)(random.nextDouble() * 360.0);
+			float pitch = -90.0F + (float)(random.nextDouble() * 30.0);
 			Vec3 look = new Vec3(
 				-Math.sin(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch)),
 				-Math.sin(Math.toRadians(pitch)),
 				Math.cos(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch))
 			);
 			WURST.getRotationFaker().faceVectorPacket(
-				player.getEyePosition().add(look));
+				player.getEyePosition().add(look.scale(10)));
 		}
 	}
 	
