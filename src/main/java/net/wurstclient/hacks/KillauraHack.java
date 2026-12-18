@@ -7,14 +7,12 @@
  */
 package net.wurstclient.hacks;
 
-import java.util.Random;
 import java.util.stream.Stream;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
-import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
@@ -26,7 +24,6 @@ import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.events.RenderListener;
 import net.wurstclient.events.UpdateListener;
 import net.wurstclient.hack.Hack;
-import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AimAtSetting;
 import net.wurstclient.settings.AimAtSetting.AimAt;
 import net.wurstclient.settings.AttackPrioritySetting;
@@ -48,23 +45,21 @@ import net.wurstclient.util.RenderUtils;
 public final class KillauraHack extends Hack implements UpdateListener,
 	PreMotionListener, HandleInputListener, RenderListener
 {
-	private final SliderSetting attackRange = new SliderSetting("Attack Range",
-		"Максимальная дистанция для удара.\n"
-			+ "Должна быть не больше 3 блоков для легитимных критов.",
-		3.0, 1.0, 6.0, 0.05, ValueDisplay.DECIMAL);
+	private final SliderSetting attackRange =
+		new SliderSetting("Attack Range", 3.0, 1.0, 6.0, 0.05,
+			ValueDisplay.DECIMAL);
 	
-	private final SliderSetting aimRange = new SliderSetting("Aim Range",
-		"Максимальная дистанция для наводки и выбора цели.\n"
-			+ "Может быть больше дистанции атаки.", 6.0, 1.0, 10.0, 0.05,
-		ValueDisplay.DECIMAL);
+	private final SliderSetting aimRange = new SliderSetting("Aim Range", 6.0,
+		1.0, 10.0, 0.05, ValueDisplay.DECIMAL);
 	
-	private final SliderSetting critMin = new SliderSetting("Crit Cooldown Min",
-		"Минимальная готовность атаки для крита.", 0.89, 0.75, 1.0, 0.01,
-		ValueDisplay.DECIMAL);
+	private final SliderSetting critMin = new SliderSetting(
+		"Crit Cooldown Min", 0.89, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
 	
-	private final SliderSetting critMax = new SliderSetting("Crit Cooldown Max",
-		"Максимальная готовность атаки для крита.", 0.93, 0.75, 1.0, 0.01,
-		ValueDisplay.DECIMAL);
+	private final SliderSetting critMax = new SliderSetting(
+		"Crit Cooldown Max", 0.93, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
+	
+	private final SliderSetting spinSpeed = new SliderSetting("Spin Speed",
+		60, 10, 180, 5, ValueDisplay.DECIMAL);
 	
 	private final AttackPrioritySetting priority =
 		AttackPrioritySetting.withoutAngleDistOption(
@@ -98,9 +93,9 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
-	private final Random random = new Random();
 	private Entity target;
 	private Entity renderTarget;
+	private float spinYaw;
 	private boolean prevOnGround;
 	
 	public KillauraHack()
@@ -112,6 +107,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		addSetting(aimRange);
 		addSetting(critMin);
 		addSetting(critMax);
+		addSetting(spinSpeed);
 		addSetting(priority);
 		addSetting(fov);
 		addSetting(aimAt);
@@ -137,6 +133,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
+		spinYaw = MC.player != null ? MC.player.getYRot() : 0.0F;
 		prevOnGround = true;
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
@@ -154,7 +151,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		target = null;
 		renderTarget = null;
-		releaseKeys();
 	}
 	
 	@Override
@@ -175,7 +171,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			return;
 		
 		double aimRangeSq = aimRange.getValueSq();
-		double attackRangeSq = attackRange.getValueSq();
 		
 		Stream<Entity> stream = EntityUtils.getMeleeAttackableEntities()
 			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= aimRangeSq)
@@ -191,65 +186,104 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(target == null)
 			return;
 		
-		if(EntityUtils.distanceToHitboxSq(target) > attackRangeSq)
-			return;
-		
-		WURST.getHax().autoSwordHack.setSlot(target);
+		if(EntityUtils.distanceToHitboxSq(target) <= attackRange.getValueSq())
+			WURST.getHax().autoSwordHack.setSlot(target);
 	}
 	
 	@Override
 	public void onPreMotion()
 	{
-		if(target == null)
-			return;
-		
 		LocalPlayer player = MC.player;
 		if(player == null)
 			return;
 		
-		Vec3 eye = player.getEyePosition();
+		boolean onGround = player.onGround();
+		boolean justJumped = prevOnGround && !onGround;
+		prevOnGround = onGround;
+		
+		if(target == null)
+		{
+			spin(player);
+			return;
+		}
+		
 		Vec3 aim = aimAt.getAimPoint(target);
+		Vec3 eye = player.getEyePosition();
 		double dx = aim.x - eye.x;
 		double dy = aim.y - eye.y;
 		double dz = aim.z - eye.z;
-		
+		double horiz = Math.sqrt(dx * dx + dz * dz);
 		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float targetPitch = (float)-Math.toDegrees(
-			Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+		float targetPitch =
+			(float)-Math.toDegrees(Math.atan2(dy, Math.max(horiz, 1e-5)));
 		
-		boolean onGround = player.onGround();
 		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
 		double max = Math.max(critMin.getValue(), critMax.getValue());
 		boolean critWindow = falling && charge >= min && charge <= max;
 		
-		boolean justJumped = prevOnGround && !onGround;
-		prevOnGround = onGround;
-		
 		if(critWindow || justJumped)
 		{
-			setRotation(player, targetYaw, targetPitch);
+			applyRotation(player, targetYaw, targetPitch);
+			spinYaw = targetYaw;
 			
 		}else
 		{
-			float pitch = -90.0F + random.nextInt(31);
-			setRotation(player, targetYaw, pitch);
+			spin(player);
 		}
 		
-		applyMovementCorrection(player, target);
+		redirectMovement(player, aim);
+	}
+	
+	private void spin(LocalPlayer player)
+	{
+		spinYaw += (float)spinSpeed.getValue();
+		if(spinYaw > 180.0F)
+			spinYaw -= 360.0F;
+		if(spinYaw < -180.0F)
+			spinYaw += 360.0F;
+		
+		applyRotation(player, spinYaw, -89.0F);
+	}
+	
+	private void applyRotation(LocalPlayer player, float yaw, float pitch)
+	{
+		double yawRad = Math.toRadians(yaw);
+		double pitchRad = Math.toRadians(pitch);
+		Vec3 look = new Vec3(
+			-Math.sin(yawRad) * Math.cos(pitchRad), -Math.sin(pitchRad),
+			Math.cos(yawRad) * Math.cos(pitchRad));
+		Vec3 vec = player.getEyePosition().add(look.scale(10.0));
+		
+		WURST.getRotationFaker().faceVectorClient(vec);
+		WURST.getRotationFaker().faceVectorPacket(vec);
+	}
+	
+	private void redirectMovement(LocalPlayer player, Vec3 aim)
+	{
+		Vec3 d = player.getDeltaMovement();
+		double hSpeed = Math.sqrt(d.x * d.x + d.z * d.z);
+		if(hSpeed < 0.05)
+			return;
+		
+		double dx = aim.x - player.getX();
+		double dz = aim.z - player.getZ();
+		double len = Math.sqrt(dx * dx + dz * dz);
+		if(len < 0.001)
+			return;
+		
+		player.setDeltaMovement((dx / len) * hSpeed, d.y,
+			(dz / len) * hSpeed);
 	}
 	
 	@Override
 	public void onHandleInput()
 	{
-		if(target == null)
+		if(target == null || MC.player == null)
 			return;
 		
 		LocalPlayer player = MC.player;
-		if(player == null)
-			return;
-		
 		boolean onGround = player.onGround();
 		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
@@ -259,73 +293,26 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(!falling || charge < min || charge > max)
 			return;
 		
-		Vec3 eye = player.getEyePosition();
+		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
+			return;
+		
 		Vec3 aim = aimAt.getAimPoint(target);
+		Vec3 eye = player.getEyePosition();
 		double dx = aim.x - eye.x;
 		double dy = aim.y - eye.y;
 		double dz = aim.z - eye.z;
+		double horiz = Math.sqrt(dx * dx + dz * dz);
 		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float targetPitch = (float)-Math.toDegrees(
-			Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+		float targetPitch =
+			(float)-Math.toDegrees(Math.atan2(dy, Math.max(horiz, 1e-5)));
 		
-		setRotation(player, targetYaw, targetPitch);
+		applyRotation(player, targetYaw, targetPitch);
+		spinYaw = targetYaw;
 		
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		
 		target = null;
-	}
-	
-	private void setRotation(LocalPlayer player, float yaw, float pitch)
-	{
-		double yawRad = Math.toRadians(yaw);
-		double pitchRad = Math.toRadians(pitch);
-		Vec3 look = new Vec3(
-			-Math.sin(yawRad) * Math.cos(pitchRad),
-			-Math.sin(pitchRad),
-			Math.cos(yawRad) * Math.cos(pitchRad));
-		Vec3 vec = player.getEyePosition().add(look.scale(10));
-		
-		WURST.getRotationFaker().faceVectorClient(vec);
-		WURST.getRotationFaker().faceVectorPacket(vec);
-	}
-	
-	private void applyMovementCorrection(LocalPlayer player, Entity target)
-	{
-		Vec3 eye = player.getEyePosition();
-		Vec3 aim = aimAt.getAimPoint(target);
-		double dx = aim.x - eye.x;
-		double dz = aim.z - eye.z;
-		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float diff = Mth.wrapDegrees(targetYaw - player.getYRot());
-		
-		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
-		IKeyMapping keyDown = IKeyMapping.get(MC.options.keyDown);
-		IKeyMapping keyLeft = IKeyMapping.get(MC.options.keyLeft);
-		IKeyMapping keyRight = IKeyMapping.get(MC.options.keyRight);
-		
-		keyUp.simulatePress(false);
-		keyDown.simulatePress(false);
-		keyLeft.simulatePress(false);
-		keyRight.simulatePress(false);
-		
-		float abs = Math.abs(diff);
-		if(abs < 45.0F)
-			keyUp.simulatePress(true);
-		else if(abs > 135.0F)
-			keyDown.simulatePress(true);
-		else if(diff > 0.0F)
-			keyLeft.simulatePress(true);
-		else
-			keyRight.simulatePress(true);
-	}
-	
-	private void releaseKeys()
-	{
-		IKeyMapping.get(MC.options.keyUp).simulatePress(false);
-		IKeyMapping.get(MC.options.keyDown).simulatePress(false);
-		IKeyMapping.get(MC.options.keyLeft).simulatePress(false);
-		IKeyMapping.get(MC.options.keyRight).simulatePress(false);
 	}
 	
 	@Override
