@@ -8,11 +8,13 @@
 package net.wurstclient.hacks;
 
 import java.util.Random;
-import java.util.concurrent.locks.LockSupport;
 
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
@@ -34,9 +36,9 @@ import net.wurstclient.util.EntityUtils;
 import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"trigger bot", "AutoAttack", "auto attack", "AutoClicker",
-	"auto clicker"})
+	"auto clicker", "smart crit"})
 public final class TriggerBotHack extends Hack
-	implements PreMotionListener, HandleInputListener
+	implements HandleInputListener, PreMotionListener
 {
 	private final SliderSetting range =
 		new SliderSetting("Range", 4.25, 1, 6, 0.05, ValueDisplay.DECIMAL);
@@ -44,20 +46,23 @@ public final class TriggerBotHack extends Hack
 	private final AttackRangeModeSetting rangeMode =
 		new AttackRangeModeSetting();
 	
-	private final SliderSetting speedMin = new SliderSetting(
-		"Speed Min (CPS)", 1.8, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
+	private final SliderSetting cooldownMin = new SliderSetting(
+		"Cooldown Min", 0.89, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
 	
-	private final SliderSetting speedMax = new SliderSetting(
-		"Speed Max (CPS)", 1.9, 1.0, 20.0, 0.1, ValueDisplay.DECIMAL);
-	
-	private final AttackSpeedRandomizationSetting speedRandMS =
-		new AttackSpeedRandomizationSetting();
+	private final SliderSetting cooldownMax = new SliderSetting(
+		"Cooldown Max", 0.93, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
 	
 	private final AttackSwingSetting attackSwing =
 		new AttackSwingSetting(this, AttackSwing.CLIENT);
 	
 	private final WaitForRotPacketSetting waitForRotPacket =
 		new WaitForRotPacketSetting();
+	
+	private final CheckboxSetting onlySword = new CheckboxSetting(
+		"Only Sword / Mace",
+		"Attacks only while holding a sword or a mace.\n\n"
+			+ "Useful if you don't want to accidentally hit with other items.",
+		false);
 	
 	private final CheckboxSetting attackWhileBlocking =
 		new CheckboxSetting("Attack while blocking",
@@ -83,7 +88,7 @@ public final class TriggerBotHack extends Hack
 	
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
-	private long nextAttackTime = 0L;
+	private double nextThreshold;
 	
 	public TriggerBotHack()
 	{
@@ -92,11 +97,11 @@ public final class TriggerBotHack extends Hack
 		
 		addSetting(range);
 		addSetting(rangeMode);
-		addSetting(speedMin);
-		addSetting(speedMax);
-		addSetting(speedRandMS);
+		addSetting(cooldownMin);
+		addSetting(cooldownMax);
 		addSetting(attackSwing);
 		addSetting(waitForRotPacket);
+		addSetting(onlySword);
 		addSetting(attackWhileBlocking);
 		addSetting(simulateMouseClick);
 		
@@ -106,7 +111,6 @@ public final class TriggerBotHack extends Hack
 	@Override
 	protected void onEnable()
 	{
-		// disable other killauras
 		WURST.getHax().clickAuraHack.setEnabled(false);
 		WURST.getHax().crystalAuraHack.setEnabled(false);
 		WURST.getHax().fightBotHack.setEnabled(false);
@@ -116,9 +120,9 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		nextAttackTime = 0L;
-		EVENTS.add(PreMotionListener.class, this);
+		nextThreshold = randomThreshold();
 		EVENTS.add(HandleInputListener.class, this);
+		EVENTS.add(PreMotionListener.class, this);
 	}
 	
 	@Override
@@ -130,8 +134,8 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
+		EVENTS.remove(PreMotionListener.class, this);
 	}
 	
 	@Override
@@ -147,16 +151,25 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onHandleInput()
 	{
-		long now = System.nanoTime();
-		if(now < nextAttackTime)
+		if(simulatingMouseClick)
+		{
+			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
+			simulatingMouseClick = false;
+		}
+		
+		LocalPlayer player = MC.player;
+		if(player == null)
 			return;
 		
-		// don't attack when a container/inventory screen is open
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
 		
-		LocalPlayer player = MC.player;
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
+			return;
+		
+		if(onlySword.isChecked()
+			&& !player.getMainHandItem().is(ItemTags.SWORDS)
+			&& !(player.getMainHandItem().getItem() instanceof MaceItem))
 			return;
 		
 		if(!(MC.hitResult instanceof EntityHitResult hit))
@@ -177,59 +190,61 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		// === КРИТЫ ТОЛЬКО НА СУШЕ, В ВОДЕ/ЛАВЕ — ПО КУЛДАУНУ ===
-		boolean inWaterOrLava =
-			player.isInWater() || player.isUnderWater() || player.isInLava();
+		boolean inWater = player.isInWater() || player.isUnderWater()
+			|| player.isInLava();
 		
-		if(!inWaterOrLava)
+		boolean onGround = player.onGround();
+		boolean falling = !onGround && player.fallDistance > 0.0F
+			&& !player.isFallFlying() && !player.onClimbable()
+			&& !player.hasEffect(MobEffects.BLINDNESS)
+			&& !player.hasEffect(MobEffects.SLOW_FALLING);
+		
+		double charge = player.getAttackStrengthScale(0.5F);
+		
+		if(inWater)
 		{
-			// На суше бьём только в падении (криты)
-			if(player.onGround() || player.isFallFlying()
-				|| player.fallDistance <= 0.0F)
+			if(charge < 0.9)
 				return;
+			performAttack(player, target);
+			return;
 		}
 		
+		if(falling)
+		{
+			double required = Math.max(nextThreshold, 0.901F);
+			if(charge < required)
+				return;
+			performAttack(player, target);
+			return;
+		}
+		
+		if(charge < 0.9)
+			return;
+		performAttack(player, target);
+	}
+	
+	private double randomThreshold()
+	{
+		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
+		double max = Math.max(cooldownMin.getValue(), cooldownMax.getValue());
+		return min + random.nextDouble() * (max - min);
+	}
+	
+	private void performAttack(LocalPlayer player, Entity target)
+	{
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
-		// === ОТПУСКАНИЕ W НА 1-3 МС ПЕРЕД УДАРОМ ===
-		boolean wasWPressed = MC.options.keyUp.isDown();
-		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
-		
-		if(wasWPressed)
+		if(simulateMouseClick.isChecked())
 		{
-			keyUp.simulatePress(false);
-			LockSupport.parkNanos(1_000_000L + random.nextInt(2_000_000));
+			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
+			simulatingMouseClick = true;
+			
+		}else
+		{
+			MC.gameMode.attack(player, target);
+			attackSwing.swing();
 		}
 		
-		try
-		{
-			if(simulateMouseClick.isChecked())
-			{
-				IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
-				simulatingMouseClick = true;
-				
-			}else
-			{
-				MC.gameMode.attack(player, target);
-				attackSwing.swing();
-			}
-		}finally
-		{
-			// Возвращаем W только если он реально был зажат
-			if(wasWPressed)
-				keyUp.simulatePress(true);
-		}
-		
-		// === РАСЧЁТ СЛЕДУЮЩЕЙ АТАКИ (рандом между Min и Max CPS) ===
-		double cpsMin = Math.min(speedMin.getValue(), speedMax.getValue());
-		double cpsMax = Math.max(speedMin.getValue(), speedMax.getValue());
-		double chosenCps = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
-		long delayNs = (long)(1_000_000_000.0 / chosenCps);
-		
-		if(speedRandMS.isChecked())
-			delayNs += (long)(random.nextDouble() * speedRandMS.getValue()
-				* 1_000_000.0);
-		
-		nextAttackTime = System.nanoTime() + delayNs;
+		nextThreshold = randomThreshold();
 	}
 }
