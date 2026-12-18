@@ -7,8 +7,6 @@
  */
 package net.wurstclient.hacks;
 
-import java.util.Random;
-
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
@@ -20,7 +18,6 @@ import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
-import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AttackRangeModeSetting;
@@ -36,8 +33,7 @@ import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"trigger bot", "AutoAttack", "auto attack", "AutoClicker",
 	"auto clicker", "smart crit"})
-public final class TriggerBotHack extends Hack
-	implements HandleInputListener, PreMotionListener
+public final class TriggerBotHack extends Hack implements HandleInputListener
 {
 	private final SliderSetting range =
 		new SliderSetting("Range", 4.25, 1, 6, 0.05, ValueDisplay.DECIMAL);
@@ -85,11 +81,9 @@ public final class TriggerBotHack extends Hack
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
-	private final Random random = new Random();
 	private boolean simulatingMouseClick;
-	
-	private boolean prevOnGround;
-	private long lastJumpTime;
+	private boolean wasOnGround;
+	private long landedTime;
 	private boolean hasAttackedInJump;
 	
 	public TriggerBotHack()
@@ -122,11 +116,10 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		prevOnGround = true;
-		lastJumpTime = 0L;
+		wasOnGround = true;
+		landedTime = System.currentTimeMillis();
 		hasAttackedInJump = false;
 		EVENTS.add(HandleInputListener.class, this);
-		EVENTS.add(PreMotionListener.class, this);
 	}
 	
 	@Override
@@ -139,17 +132,6 @@ public final class TriggerBotHack extends Hack
 		}
 		
 		EVENTS.remove(HandleInputListener.class, this);
-		EVENTS.remove(PreMotionListener.class, this);
-	}
-	
-	@Override
-	public void onPreMotion()
-	{
-		if(!simulatingMouseClick)
-			return;
-		
-		IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
-		simulatingMouseClick = false;
 	}
 	
 	@Override
@@ -200,19 +182,23 @@ public final class TriggerBotHack extends Hack
 			|| player.isInLava();
 		
 		boolean onGround = player.onGround();
-		boolean falling = !onGround && player.fallDistance > 0.0F
-			&& !player.isFallFlying() && !player.onClimbable()
+		
+		// Падение = просто в воздухе, без требования fallDistance > 0
+		boolean inAir = !onGround && !player.isFallFlying()
+			&& !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
 		
-		if(prevOnGround && !onGround)
-		{
-			lastJumpTime = now;
+		if(wasOnGround && !onGround)
 			hasAttackedInJump = false;
-		}
+		
 		if(onGround)
+		{
 			hasAttackedInJump = false;
-		prevOnGround = onGround;
+			if(!wasOnGround)
+				landedTime = now;
+		}
+		wasOnGround = onGround;
 		
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
@@ -225,26 +211,19 @@ public final class TriggerBotHack extends Hack
 			return;
 		}
 		
-		if(!onGround)
+		if(inAir)
 		{
-			if(falling && !hasAttackedInJump)
+			if(!hasAttackedInJump && charge >= min)
 			{
-				if(charge < min)
-					return;
-				
 				performAttack(player, target);
 				hasAttackedInJump = true;
-				return;
 			}
 			return;
 		}
 		
-		if(now - lastJumpTime > 700L)
-		{
-			if(charge < min)
-				return;
+		// Комбо на земле: только если с приземления прошло > 700 мс
+		if(now - landedTime > 700L && charge >= min)
 			performAttack(player, target);
-		}
 	}
 	
 	private void performAttack(LocalPlayer player, Entity target)
