@@ -89,10 +89,6 @@ public final class TriggerBotHack extends Hack
 	private boolean simulatingMouseClick;
 	private double nextThreshold;
 	
-	private boolean prevOnGround;
-	private long lastJumpTime;
-	private boolean hasAttackedInJump;
-	
 	public TriggerBotHack()
 	{
 		super("TriggerBot");
@@ -124,9 +120,6 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
 		nextThreshold = randomThreshold();
-		prevOnGround = true;
-		lastJumpTime = 0L;
-		hasAttackedInJump = false;
 		EVENTS.add(HandleInputListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 	}
@@ -196,8 +189,6 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		long now = System.currentTimeMillis();
-		
 		boolean inWater = player.isInWater() || player.isUnderWater()
 			|| player.isInLava();
 		
@@ -206,15 +197,6 @@ public final class TriggerBotHack extends Hack
 			&& !player.isFallFlying() && !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
-		
-		if(prevOnGround && !onGround)
-		{
-			lastJumpTime = now;
-			hasAttackedInJump = false;
-		}
-		if(onGround)
-			hasAttackedInJump = false;
-		prevOnGround = onGround;
 		
 		double charge = player.getAttackStrengthScale(0.5F);
 		
@@ -226,28 +208,18 @@ public final class TriggerBotHack extends Hack
 			return;
 		}
 		
-		if(!onGround)
+		if(falling)
 		{
-			if(falling && !hasAttackedInJump)
-			{
-				double required = Math.max(nextThreshold, 0.901F);
-				
-				if(charge < required)
-					return;
-				
-				performAttack(player, target);
-				hasAttackedInJump = true;
+			double required = Math.max(nextThreshold, 0.901F);
+			if(charge < required)
 				return;
-			}
+			performAttack(player, target);
 			return;
 		}
 		
-		if(now - lastJumpTime > 700L)
-		{
-			if(charge < 0.9)
-				return;
-			performAttack(player, target);
-		}
+		if(charge < 0.9)
+			return;
+		performAttack(player, target);
 	}
 	
 	private double randomThreshold()
