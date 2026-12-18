@@ -58,9 +58,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	private final SliderSetting critMax = new SliderSetting(
 		"Crit Cooldown Max", 0.93, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
 	
-	private final SliderSetting spinSpeed = new SliderSetting("Spin Speed",
-		60, 10, 180, 5, ValueDisplay.DECIMAL);
-	
 	private final AttackPrioritySetting priority =
 		AttackPrioritySetting.withoutAngleDistOption(
 			AttackPrioritySetting.genericDescription(), AttackPriority.ANGLE);
@@ -95,7 +92,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	private Entity target;
 	private Entity renderTarget;
-	private float spinYaw;
 	private boolean prevOnGround;
 	
 	public KillauraHack()
@@ -107,7 +103,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		addSetting(aimRange);
 		addSetting(critMin);
 		addSetting(critMax);
-		addSetting(spinSpeed);
 		addSetting(priority);
 		addSetting(fov);
 		addSetting(aimAt);
@@ -133,7 +128,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		spinYaw = MC.player != null ? MC.player.getYRot() : 0.0F;
 		prevOnGround = true;
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
@@ -155,6 +149,11 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	@Override
 	public void onUpdate()
+	{
+		chooseTarget();
+	}
+	
+	private void chooseTarget()
 	{
 		target = null;
 		renderTarget = null;
@@ -203,7 +202,8 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		if(target == null)
 		{
-			spin(player);
+			// Нет цели — просто смотрим вверх
+			applyRotation(player, player.getYRot(), -89.0F);
 			return;
 		}
 		
@@ -220,31 +220,12 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
-		double max = Math.max(critMin.getValue(), critMax.getValue());
-		boolean critWindow = falling && charge >= min && charge <= max;
 		
-		if(critWindow || justJumped)
-		{
-			applyRotation(player, targetYaw, targetPitch);
-			spinYaw = targetYaw;
-			
-		}else
-		{
-			spin(player);
-		}
+		// Yaw всегда на цель, Pitch вверх, в момент удара/прыжка — на цель
+		float pitch = (justJumped || (falling && charge >= min))
+			? targetPitch : -89.0F;
 		
-		redirectMovement(player, aim);
-	}
-	
-	private void spin(LocalPlayer player)
-	{
-		spinYaw += (float)spinSpeed.getValue();
-		if(spinYaw > 180.0F)
-			spinYaw -= 360.0F;
-		if(spinYaw < -180.0F)
-			spinYaw += 360.0F;
-		
-		applyRotation(player, spinYaw, -89.0F);
+		applyRotation(player, targetYaw, pitch);
 	}
 	
 	private void applyRotation(LocalPlayer player, float yaw, float pitch)
@@ -260,47 +241,29 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getRotationFaker().faceVectorPacket(vec);
 	}
 	
-	private void redirectMovement(LocalPlayer player, Vec3 aim)
-	{
-		Vec3 velocity = player.getDeltaMovement();
-		double hSpeed = Math.sqrt(velocity.x * velocity.x
-			+ velocity.z * velocity.z);
-		if(hSpeed < 0.05)
-			return;
-		
-		double dx = aim.x - player.getX();
-		double dz = aim.z - player.getZ();
-		double len = Math.sqrt(dx * dx + dz * dz);
-		if(len < 0.001)
-			return;
-		
-		Vec3 desired = new Vec3((dx / len) * hSpeed, velocity.y,
-			(dz / len) * hSpeed);
-		
-		// Плавная коррекция, чтобы не флагать резкие изменения скорости
-		Vec3 current = player.getDeltaMovement();
-		double k = 0.25;
-		player.setDeltaMovement(current.x + (desired.x - current.x) * k,
-			current.y, current.z + (desired.z - current.z) * k);
-	}
-	
 	@Override
 	public void onHandleInput()
 	{
-		if(target == null || MC.player == null)
-			return;
+		if(target == null)
+		{
+			chooseTarget();
+			if(target == null)
+				return;
+		}
 		
 		LocalPlayer player = MC.player;
+		if(player == null)
+			return;
+		
+		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
+			return;
+		
 		boolean onGround = player.onGround();
 		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
-		double max = Math.max(critMin.getValue(), critMax.getValue());
 		
-		if(!falling || charge < min || charge > max)
-			return;
-		
-		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
+		if(!falling || charge < min)
 			return;
 		
 		Vec3 aim = aimAt.getAimPoint(target);
@@ -314,7 +277,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			(float)-Math.toDegrees(Math.atan2(dy, Math.max(horiz, 1e-5)));
 		
 		applyRotation(player, targetYaw, targetPitch);
-		spinYaw = targetYaw;
 		
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
