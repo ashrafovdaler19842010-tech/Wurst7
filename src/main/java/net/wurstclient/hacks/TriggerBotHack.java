@@ -87,7 +87,6 @@ public final class TriggerBotHack extends Hack
 	
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
-	private double nextThreshold;
 	
 	private boolean prevOnGround;
 	private long lastJumpTime;
@@ -123,7 +122,6 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		nextThreshold = randomThreshold();
 		prevOnGround = true;
 		lastJumpTime = 0L;
 		hasAttackedInJump = false;
@@ -217,10 +215,12 @@ public final class TriggerBotHack extends Hack
 		prevOnGround = onGround;
 		
 		double charge = player.getAttackStrengthScale(0.5F);
+		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
+		double max = Math.max(cooldownMin.getValue(), cooldownMax.getValue());
 		
 		if(inWater)
 		{
-			if(charge < 0.9)
+			if(charge < min)
 				return;
 			performAttack(player, target);
 			return;
@@ -230,9 +230,9 @@ public final class TriggerBotHack extends Hack
 		{
 			if(falling && !hasAttackedInJump)
 			{
-				double required = Math.max(nextThreshold, 0.901F);
-				
-				if(charge < required)
+				// Если заряд в окне — бьём. Если перескочил выше max —
+				// всё равно бьём, чтобы не пропустить крит.
+				if(charge < min)
 					return;
 				
 				performAttack(player, target);
@@ -244,17 +244,10 @@ public final class TriggerBotHack extends Hack
 		
 		if(now - lastJumpTime > 700L)
 		{
-			if(charge < 0.9)
+			if(charge < min)
 				return;
 			performAttack(player, target);
 		}
-	}
-	
-	private double randomThreshold()
-	{
-		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
-		double max = Math.max(cooldownMin.getValue(), cooldownMax.getValue());
-		return min + random.nextDouble() * (max - min);
 	}
 	
 	private void performAttack(LocalPlayer player, Entity target)
@@ -271,7 +264,5 @@ public final class TriggerBotHack extends Hack
 			MC.gameMode.attack(player, target);
 			attackSwing.swing();
 		}
-		
-		nextThreshold = randomThreshold();
 	}
 }
