@@ -94,6 +94,10 @@ public final class TriggerBotHack extends Hack
 	private boolean pendingRestoreAutoSprint;
 	private int pendingTicks;
 	
+	private boolean prevOnGround;
+	private long lastJumpTime;
+	private boolean hasAttackedInJump;
+	
 	public TriggerBotHack()
 	{
 		super("TriggerBot");
@@ -129,6 +133,9 @@ public final class TriggerBotHack extends Hack
 		pendingRestoreW = false;
 		pendingRestoreAutoSprint = false;
 		pendingTicks = 0;
+		prevOnGround = true;
+		lastJumpTime = 0L;
+		hasAttackedInJump = false;
 		EVENTS.add(HandleInputListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 	}
@@ -173,15 +180,16 @@ public final class TriggerBotHack extends Hack
 		if(player == null)
 			return;
 		
-		// Ожидание сброса спринта перед критом
+		long now = System.currentTimeMillis();
+		
+		// Ожидание сброса спринта перед критом (максимум 1 тик ожидания)
 		if(pendingTarget != null)
 		{
 			player.zza = 0.0F;
 			if(pendingRestoreW && MC.options.keyUp.isDown())
-				MC.options.keyUp.setDown(false);
+				IKeyMapping.get(MC.options.keyUp).simulatePress(false);
 			
-			// Ждём, пока спринт реально спадёт (как p=1 на скрине)
-			if(player.isSprinting() && pendingTicks < 5)
+			if(player.isSprinting() && pendingTicks < 1)
 			{
 				pendingTicks++;
 				return;
@@ -220,6 +228,7 @@ public final class TriggerBotHack extends Hack
 			}
 			
 			performAttack(player, target);
+			hasAttackedInJump = true;
 			restorePendingState();
 			return;
 		}
@@ -253,48 +262,77 @@ public final class TriggerBotHack extends Hack
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		boolean inWaterOrLava =
-			player.isInWater() || player.isUnderWater() || player.isInLava();
+		boolean inWater = player.isInWater() || player.isUnderWater()
+			|| player.isInLava();
 		
-		boolean canCrit = !inWaterOrLava && isCritPossible(player);
-		
-		double charge = player.getAttackStrengthScale(0.5F);
-		double required = nextThreshold;
-		
-		// Ванильный крит требует > 0.9 готовности
-		if(canCrit)
-			required = Math.max(required, 0.901F);
-		
-		if(charge < required)
-			return;
-		
-		if(canCrit && player.isSprinting())
-		{
-			pendingTarget = target;
-			pendingTicks = 0;
-			
-			pendingRestoreAutoSprint =
-				WURST.getHax().autoSprintHack.isEnabled();
-			if(pendingRestoreAutoSprint)
-				WURST.getHax().autoSprintHack.setEnabled(false);
-			
-			pendingRestoreW = MC.options.keyUp.isDown();
-			if(pendingRestoreW)
-				MC.options.keyUp.setDown(false);
-			
-			player.zza = 0.0F;
-			return;
-		}
-		
-		performAttack(player, target);
-	}
-	
-	private boolean isCritPossible(LocalPlayer player)
-	{
-		return player.fallDistance > 0.0F && !player.onGround()
+		boolean onGround = player.onGround();
+		boolean falling = !onGround && player.fallDistance > 0.0F
 			&& !player.isFallFlying() && !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
+		
+		// Отслеживание прыжка
+		if(prevOnGround && !onGround)
+		{
+			lastJumpTime = now;
+			hasAttackedInJump = false;
+		}
+		if(onGround)
+			hasAttackedInJump = false;
+		prevOnGround = onGround;
+		
+		double charge = player.getAttackStrengthScale(0.5F);
+		
+		if(inWater)
+		{
+			if(charge < 0.9)
+				return;
+			performAttack(player, target);
+			return;
+		}
+		
+		if(!onGround)
+		{
+			if(falling && !hasAttackedInJump)
+			{
+				double required = Math.max(nextThreshold, 0.901F);
+				
+				if(charge < required)
+					return;
+				
+				if(player.isSprinting())
+				{
+					pendingTarget = target;
+					pendingTicks = 0;
+					
+					pendingRestoreAutoSprint =
+						WURST.getHax().autoSprintHack.isEnabled();
+					if(pendingRestoreAutoSprint)
+						WURST.getHax().autoSprintHack.setEnabled(false);
+					
+					pendingRestoreW = MC.options.keyUp.isDown();
+					if(pendingRestoreW)
+						IKeyMapping.get(MC.options.keyUp)
+							.simulatePress(false);
+					
+					player.zza = 0.0F;
+					return;
+				}
+				
+				performAttack(player, target);
+				hasAttackedInJump = true;
+				return;
+			}
+			return;
+		}
+		
+		// На земле
+		if(now - lastJumpTime > 700L)
+		{
+			if(charge < 0.9)
+				return;
+			performAttack(player, target);
+		}
 	}
 	
 	private double randomThreshold()
@@ -326,7 +364,7 @@ public final class TriggerBotHack extends Hack
 	{
 		if(pendingRestoreW)
 		{
-			MC.options.keyUp.setDown(true);
+			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
 			pendingRestoreW = false;
 		}
 		
