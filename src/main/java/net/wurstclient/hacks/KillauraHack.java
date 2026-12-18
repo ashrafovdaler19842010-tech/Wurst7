@@ -26,6 +26,7 @@ import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.events.RenderListener;
 import net.wurstclient.events.UpdateListener;
 import net.wurstclient.hack.Hack;
+import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AimAtSetting;
 import net.wurstclient.settings.AimAtSetting.AimAt;
 import net.wurstclient.settings.AttackPrioritySetting;
@@ -41,7 +42,6 @@ import net.wurstclient.settings.filterlists.EntityFilterList;
 import net.wurstclient.util.BlockUtils;
 import net.wurstclient.util.EntityUtils;
 import net.wurstclient.util.RenderUtils;
-import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"kill aura", "ForceField", "force field", "CrystalAura",
 	"crystal aura", "AutoCrystal", "auto crystal", "crit aura"})
@@ -101,7 +101,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	private final Random random = new Random();
 	private Entity target;
 	private Entity renderTarget;
-	private int rotationTicks;
+	private boolean prevOnGround;
 	
 	public KillauraHack()
 	{
@@ -127,7 +127,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	@Override
 	protected void onEnable()
 	{
-		// disable other killauras
 		WURST.getHax().aimAssistHack.setEnabled(false);
 		WURST.getHax().clickAuraHack.setEnabled(false);
 		WURST.getHax().crystalAuraHack.setEnabled(false);
@@ -138,7 +137,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		rotationTicks = 0;
+		prevOnGround = true;
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
@@ -155,6 +154,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		target = null;
 		renderTarget = null;
+		releaseKeys();
 	}
 	
 	@Override
@@ -195,21 +195,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			return;
 		
 		WURST.getHax().autoSwordHack.setSlot(target);
-		
-		// Коррекция движения: подталкиваем игрока в сторону цели
-		Vec3 aimPoint = aimAt.getAimPoint(target);
-		Vec3 eye = player.getEyePosition();
-		double dx = aimPoint.x - eye.x;
-		double dz = aimPoint.z - eye.z;
-		double dist = Math.sqrt(dx * dx + dz * dz);
-		if(dist > 0.1)
-		{
-			Vec3 delta = player.getDeltaMovement();
-			double speed = 0.2;
-			player.setDeltaMovement(
-				delta.x * 0.5 + (dx / dist) * speed, delta.y,
-				delta.z * 0.5 + (dz / dist) * speed);
-		}
 	}
 	
 	@Override
@@ -222,31 +207,37 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(player == null)
 			return;
 		
-		boolean falling = !player.onGround() && player.fallDistance > 0.0F;
+		Vec3 eye = player.getEyePosition();
+		Vec3 aim = aimAt.getAimPoint(target);
+		double dx = aim.x - eye.x;
+		double dy = aim.y - eye.y;
+		double dz = aim.z - eye.z;
+		
+		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		float targetPitch = (float)-Math.toDegrees(
+			Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+		
+		boolean onGround = player.onGround();
+		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
 		double max = Math.max(critMin.getValue(), critMax.getValue());
 		boolean critWindow = falling && charge >= min && charge <= max;
 		
-		if(critWindow)
+		boolean justJumped = prevOnGround && !onGround;
+		prevOnGround = onGround;
+		
+		if(critWindow || justJumped)
 		{
-			// В окне крита смотрим на цель
-			WURST.getRotationFaker().faceVectorPacket(aimAt.getAimPoint(target));
+			setRotation(player, targetYaw, targetPitch);
 			
 		}else
 		{
-			// Вне окна крита: хаотично крутим головой вверх
-			rotationTicks++;
-			float yaw = (float)(random.nextDouble() * 360.0);
-			float pitch = -90.0F + (float)(random.nextDouble() * 30.0);
-			Vec3 look = new Vec3(
-				-Math.sin(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch)),
-				-Math.sin(Math.toRadians(pitch)),
-				Math.cos(Math.toRadians(yaw)) * Math.cos(Math.toRadians(pitch))
-			);
-			WURST.getRotationFaker().faceVectorPacket(
-				player.getEyePosition().add(look.scale(10)));
+			float pitch = -90.0F + random.nextInt(31);
+			setRotation(player, targetYaw, pitch);
 		}
+		
+		applyMovementCorrection(player, target);
 	}
 	
 	@Override
@@ -259,7 +250,8 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(player == null)
 			return;
 		
-		boolean falling = !player.onGround() && player.fallDistance > 0.0F;
+		boolean onGround = player.onGround();
+		boolean falling = !onGround && player.fallDistance > 0.0F;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
 		double max = Math.max(critMin.getValue(), critMax.getValue());
@@ -267,13 +259,73 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(!falling || charge < min || charge > max)
 			return;
 		
-		// Резкая наводка на цель прямо перед ударом
-		WURST.getRotationFaker().faceVectorPacket(aimAt.getAimPoint(target));
+		Vec3 eye = player.getEyePosition();
+		Vec3 aim = aimAt.getAimPoint(target);
+		double dx = aim.x - eye.x;
+		double dy = aim.y - eye.y;
+		double dz = aim.z - eye.z;
+		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		float targetPitch = (float)-Math.toDegrees(
+			Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+		
+		setRotation(player, targetYaw, targetPitch);
 		
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		
 		target = null;
+	}
+	
+	private void setRotation(LocalPlayer player, float yaw, float pitch)
+	{
+		double yawRad = Math.toRadians(yaw);
+		double pitchRad = Math.toRadians(pitch);
+		Vec3 look = new Vec3(
+			-Math.sin(yawRad) * Math.cos(pitchRad),
+			-Math.sin(pitchRad),
+			Math.cos(yawRad) * Math.cos(pitchRad));
+		Vec3 vec = player.getEyePosition().add(look.scale(10));
+		
+		WURST.getRotationFaker().faceVectorClient(vec);
+		WURST.getRotationFaker().faceVectorPacket(vec);
+	}
+	
+	private void applyMovementCorrection(LocalPlayer player, Entity target)
+	{
+		Vec3 eye = player.getEyePosition();
+		Vec3 aim = aimAt.getAimPoint(target);
+		double dx = aim.x - eye.x;
+		double dz = aim.z - eye.z;
+		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		float diff = Mth.wrapDegrees(targetYaw - player.getYRot());
+		
+		IKeyMapping keyUp = IKeyMapping.get(MC.options.keyUp);
+		IKeyMapping keyDown = IKeyMapping.get(MC.options.keyDown);
+		IKeyMapping keyLeft = IKeyMapping.get(MC.options.keyLeft);
+		IKeyMapping keyRight = IKeyMapping.get(MC.options.keyRight);
+		
+		keyUp.simulatePress(false);
+		keyDown.simulatePress(false);
+		keyLeft.simulatePress(false);
+		keyRight.simulatePress(false);
+		
+		float abs = Math.abs(diff);
+		if(abs < 45.0F)
+			keyUp.simulatePress(true);
+		else if(abs > 135.0F)
+			keyDown.simulatePress(true);
+		else if(diff > 0.0F)
+			keyLeft.simulatePress(true);
+		else
+			keyRight.simulatePress(true);
+	}
+	
+	private void releaseKeys()
+	{
+		IKeyMapping.get(MC.options.keyUp).simulatePress(false);
+		IKeyMapping.get(MC.options.keyDown).simulatePress(false);
+		IKeyMapping.get(MC.options.keyLeft).simulatePress(false);
+		IKeyMapping.get(MC.options.keyRight).simulatePress(false);
 	}
 	
 	@Override
