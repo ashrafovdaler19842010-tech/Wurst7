@@ -92,7 +92,6 @@ public final class TriggerBotHack extends Hack
 	private Entity pendingTarget;
 	private boolean pendingRestoreW;
 	private boolean pendingRestoreAutoSprint;
-	private int pendingTicks;
 	
 	private boolean prevOnGround;
 	private long lastJumpTime;
@@ -132,7 +131,6 @@ public final class TriggerBotHack extends Hack
 		pendingTarget = null;
 		pendingRestoreW = false;
 		pendingRestoreAutoSprint = false;
-		pendingTicks = 0;
 		prevOnGround = true;
 		lastJumpTime = 0L;
 		hasAttackedInJump = false;
@@ -149,8 +147,7 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		if(pendingTarget != null || pendingRestoreW
-			|| pendingRestoreAutoSprint)
+		if(pendingTarget != null)
 			restorePendingState();
 		
 		EVENTS.remove(HandleInputListener.class, this);
@@ -160,11 +157,41 @@ public final class TriggerBotHack extends Hack
 	@Override
 	public void onPreMotion()
 	{
-		if(!simulatingMouseClick)
+		if(simulatingMouseClick)
+		{
+			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
+			simulatingMouseClick = false;
+		}
+		
+		if(pendingTarget == null)
 			return;
 		
-		IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
-		simulatingMouseClick = false;
+		LocalPlayer player = MC.player;
+		Entity target = pendingTarget;
+		pendingTarget = null;
+		
+		if(player == null || target == null || !target.isAlive())
+		{
+			restorePendingState();
+			return;
+		}
+		
+		performAttack(player, target);
+		hasAttackedInJump = true;
+		
+		if(pendingRestoreW)
+		{
+			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
+			pendingRestoreW = false;
+		}
+		
+		if(pendingRestoreAutoSprint)
+		{
+			WURST.getHax().autoSprintHack.setEnabled(true);
+			pendingRestoreAutoSprint = false;
+		}
+		
+		player.setSprinting(true);
 	}
 	
 	@Override
@@ -177,61 +204,10 @@ public final class TriggerBotHack extends Hack
 		}
 		
 		LocalPlayer player = MC.player;
-		if(player == null)
+		if(player == null || pendingTarget != null)
 			return;
 		
 		long now = System.currentTimeMillis();
-		
-		// Ожидание сброса спринта перед критом (максимум 1 тик ожидания)
-		if(pendingTarget != null)
-		{
-			player.zza = 0.0F;
-			if(pendingRestoreW && MC.options.keyUp.isDown())
-				IKeyMapping.get(MC.options.keyUp).simulatePress(false);
-			
-			if(player.isSprinting() && pendingTicks < 1)
-			{
-				pendingTicks++;
-				return;
-			}
-			
-			if(MC.gui.screen() instanceof AbstractContainerScreen)
-			{
-				restorePendingState();
-				return;
-			}
-			
-			Entity target = pendingTarget;
-			if(target == null || !target.isAlive())
-			{
-				restorePendingState();
-				return;
-			}
-			
-			if(!(MC.hitResult instanceof EntityHitResult hit)
-				|| hit.getEntity() != target)
-			{
-				restorePendingState();
-				return;
-			}
-			
-			Vec3 hitPoint = waitForRotPacket.isChecked()
-				? RotationUtils.raycastBox(
-					RotationUtils.getLastReportedRotation(),
-					target.getBoundingBox())
-				: hit.getLocation();
-			if(hitPoint == null || rangeMode.getDistanceSq(target,
-				hitPoint) > range.getValueSq())
-			{
-				restorePendingState();
-				return;
-			}
-			
-			performAttack(player, target);
-			hasAttackedInJump = true;
-			restorePendingState();
-			return;
-		}
 		
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
@@ -271,7 +247,6 @@ public final class TriggerBotHack extends Hack
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
 		
-		// Отслеживание прыжка
 		if(prevOnGround && !onGround)
 		{
 			lastJumpTime = now;
@@ -303,7 +278,6 @@ public final class TriggerBotHack extends Hack
 				if(player.isSprinting())
 				{
 					pendingTarget = target;
-					pendingTicks = 0;
 					
 					pendingRestoreAutoSprint =
 						WURST.getHax().autoSprintHack.isEnabled();
@@ -316,6 +290,7 @@ public final class TriggerBotHack extends Hack
 							.simulatePress(false);
 					
 					player.zza = 0.0F;
+					player.setSprinting(false);
 					return;
 				}
 				
@@ -326,7 +301,6 @@ public final class TriggerBotHack extends Hack
 			return;
 		}
 		
-		// На земле
 		if(now - lastJumpTime > 700L)
 		{
 			if(charge < 0.9)
@@ -375,6 +349,5 @@ public final class TriggerBotHack extends Hack
 		}
 		
 		pendingTarget = null;
-		pendingTicks = 0;
 	}
 }
