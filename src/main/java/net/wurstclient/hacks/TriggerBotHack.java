@@ -89,11 +89,6 @@ public final class TriggerBotHack extends Hack
 	private boolean simulatingMouseClick;
 	private double nextThreshold;
 	
-	private Entity pendingTarget;
-	private boolean pendingRestoreW;
-	private boolean pendingRestoreAutoSprint;
-	private int pendingTicks;
-	
 	private boolean prevOnGround;
 	private long lastJumpTime;
 	private boolean hasAttackedInJump;
@@ -129,10 +124,6 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
 		nextThreshold = randomThreshold();
-		pendingTarget = null;
-		pendingRestoreW = false;
-		pendingRestoreAutoSprint = false;
-		pendingTicks = 0;
 		prevOnGround = true;
 		lastJumpTime = 0L;
 		hasAttackedInJump = false;
@@ -148,9 +139,6 @@ public final class TriggerBotHack extends Hack
 			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
 			simulatingMouseClick = false;
 		}
-		
-		if(pendingTarget != null)
-			restorePendingState();
 		
 		EVENTS.remove(HandleInputListener.class, this);
 		EVENTS.remove(PreMotionListener.class, this);
@@ -178,56 +166,6 @@ public final class TriggerBotHack extends Hack
 		LocalPlayer player = MC.player;
 		if(player == null)
 			return;
-		
-		// Ожидание сброса спринта: ровно 1 тик, без проверки isSprinting
-		if(pendingTarget != null)
-		{
-			player.zza = 0.0F;
-			if(pendingRestoreW && MC.options.keyUp.isDown())
-				IKeyMapping.get(MC.options.keyUp).simulatePress(false);
-			
-			if(pendingTicks < 1)
-			{
-				pendingTicks++;
-				return;
-			}
-			
-			Entity target = pendingTarget;
-			pendingTarget = null;
-			
-			if(MC.gui.screen() instanceof AbstractContainerScreen
-				|| target == null || !target.isAlive())
-			{
-				restorePendingState();
-				return;
-			}
-			
-			if(!(MC.hitResult instanceof EntityHitResult hit)
-				|| hit.getEntity() != target)
-			{
-				restorePendingState();
-				return;
-			}
-			
-			Vec3 hitPoint = waitForRotPacket.isChecked()
-				? RotationUtils.raycastBox(
-					RotationUtils.getLastReportedRotation(),
-					target.getBoundingBox())
-				: hit.getLocation();
-			if(hitPoint == null || rangeMode.getDistanceSq(target,
-				hitPoint) > range.getValueSq())
-			{
-				restorePendingState();
-				return;
-			}
-			
-			performAttack(player, target);
-			hasAttackedInJump = true;
-			restorePendingState();
-			return;
-		}
-		
-		long now = System.currentTimeMillis();
 		
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
@@ -257,6 +195,8 @@ public final class TriggerBotHack extends Hack
 		
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
+		
+		long now = System.currentTimeMillis();
 		
 		boolean inWater = player.isInWater() || player.isUnderWater()
 			|| player.isInLava();
@@ -294,25 +234,6 @@ public final class TriggerBotHack extends Hack
 				
 				if(charge < required)
 					return;
-				
-				if(player.isSprinting())
-				{
-					pendingTarget = target;
-					pendingTicks = 0;
-					
-					pendingRestoreAutoSprint =
-						WURST.getHax().autoSprintHack.isEnabled();
-					if(pendingRestoreAutoSprint)
-						WURST.getHax().autoSprintHack.setEnabled(false);
-					
-					pendingRestoreW = MC.options.keyUp.isDown();
-					if(pendingRestoreW)
-						IKeyMapping.get(MC.options.keyUp)
-							.simulatePress(false);
-					
-					player.zza = 0.0F;
-					return;
-				}
 				
 				performAttack(player, target);
 				hasAttackedInJump = true;
@@ -352,23 +273,5 @@ public final class TriggerBotHack extends Hack
 		}
 		
 		nextThreshold = randomThreshold();
-	}
-	
-	private void restorePendingState()
-	{
-		if(pendingRestoreW)
-		{
-			IKeyMapping.get(MC.options.keyUp).simulatePress(true);
-			pendingRestoreW = false;
-		}
-		
-		if(pendingRestoreAutoSprint)
-		{
-			WURST.getHax().autoSprintHack.setEnabled(true);
-			pendingRestoreAutoSprint = false;
-		}
-		
-		pendingTarget = null;
-		pendingTicks = 0;
 	}
 }
