@@ -20,8 +20,6 @@ import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
-import net.wurstclient.events.MovementInputEvent;
-import net.wurstclient.events.MovementInputListener;
 import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
@@ -39,7 +37,7 @@ import net.wurstclient.util.RotationUtils;
 @SearchTags({"trigger bot", "AutoAttack", "auto attack", "AutoClicker",
 	"auto clicker", "smart crit"})
 public final class TriggerBotHack extends Hack
-	implements HandleInputListener, MovementInputListener, PreMotionListener
+	implements HandleInputListener, PreMotionListener
 {
 	private final SliderSetting range =
 		new SliderSetting("Range", 4.25, 1, 6, 0.05, ValueDisplay.DECIMAL);
@@ -89,11 +87,12 @@ public final class TriggerBotHack extends Hack
 	
 	private final Random random = new Random();
 	private boolean simulatingMouseClick;
+	private double nextThreshold;
 	
 	private Entity pendingTarget;
-	private boolean pendingCrit;
-	private boolean pendingSprintReset;
-	private long nextAttackTime = 0L;
+	private boolean pendingRestoreW;
+	private boolean pendingRestoreAutoSprint;
+	private int pendingTicks;
 	
 	public TriggerBotHack()
 	{
@@ -125,12 +124,12 @@ public final class TriggerBotHack extends Hack
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		nextAttackTime = 0L;
+		nextThreshold = randomThreshold();
 		pendingTarget = null;
-		pendingCrit = false;
-		pendingSprintReset = false;
+		pendingRestoreW = false;
+		pendingRestoreAutoSprint = false;
+		pendingTicks = 0;
 		EVENTS.add(HandleInputListener.class, this);
-		EVENTS.add(MovementInputListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 	}
 	
@@ -143,13 +142,22 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		pendingTarget = null;
-		pendingCrit = false;
-		pendingSprintReset = false;
+		if(pendingTarget != null || pendingRestoreW
+			|| pendingRestoreAutoSprint)
+			restorePendingState();
 		
 		EVENTS.remove(HandleInputListener.class, this);
-		EVENTS.remove(MovementInputListener.class, this);
 		EVENTS.remove(PreMotionListener.class, this);
+	}
+	
+	@Override
+	public void onPreMotion()
+	{
+		if(!simulatingMouseClick)
+			return;
+		
+		IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
+		simulatingMouseClick = false;
 	}
 	
 	@Override
@@ -161,17 +169,64 @@ public final class TriggerBotHack extends Hack
 			simulatingMouseClick = false;
 		}
 		
-		if(pendingTarget != null)
+		LocalPlayer player = MC.player;
+		if(player == null)
 			return;
 		
-		long now = System.nanoTime();
-		if(now < nextAttackTime)
+		// Ожидание сброса спринта перед критом
+		if(pendingTarget != null)
+		{
+			player.zza = 0.0F;
+			if(pendingRestoreW && MC.options.keyUp.isDown())
+				MC.options.keyUp.setDown(false);
+			
+			// Ждём, пока спринт реально спадёт (как p=1 на скрине)
+			if(player.isSprinting() && pendingTicks < 5)
+			{
+				pendingTicks++;
+				return;
+			}
+			
+			if(MC.gui.screen() instanceof AbstractContainerScreen)
+			{
+				restorePendingState();
+				return;
+			}
+			
+			Entity target = pendingTarget;
+			if(target == null || !target.isAlive())
+			{
+				restorePendingState();
+				return;
+			}
+			
+			if(!(MC.hitResult instanceof EntityHitResult hit)
+				|| hit.getEntity() != target)
+			{
+				restorePendingState();
+				return;
+			}
+			
+			Vec3 hitPoint = waitForRotPacket.isChecked()
+				? RotationUtils.raycastBox(
+					RotationUtils.getLastReportedRotation(),
+					target.getBoundingBox())
+				: hit.getLocation();
+			if(hitPoint == null || rangeMode.getDistanceSq(target,
+				hitPoint) > range.getValueSq())
+			{
+				restorePendingState();
+				return;
+			}
+			
+			performAttack(player, target);
+			restorePendingState();
 			return;
+		}
 		
 		if(MC.gui.screen() instanceof AbstractContainerScreen)
 			return;
 		
-		LocalPlayer player = MC.player;
 		if(!attackWhileBlocking.isChecked() && player.isUsingItem())
 			return;
 		
@@ -188,10 +243,6 @@ public final class TriggerBotHack extends Hack
 			|| !entityFilters.testOne(target))
 			return;
 		
-		// Защита от чужих ударов / бессмертия цели
-		if(target.hurtTime > 0 || target.invulnerableTime > 0)
-			return;
-		
 		Vec3 hitPoint = waitForRotPacket.isChecked()
 			? RotationUtils.raycastBox(RotationUtils.getLastReportedRotation(),
 				target.getBoundingBox())
@@ -206,76 +257,36 @@ public final class TriggerBotHack extends Hack
 			player.isInWater() || player.isUnderWater() || player.isInLava();
 		
 		boolean canCrit = !inWaterOrLava && isCritPossible(player);
-		double charge = player.getAttackStrengthScale(0.5F);
 		
+		double charge = player.getAttackStrengthScale(0.5F);
+		double required = nextThreshold;
+		
+		// Ванильный крит требует > 0.9 готовности
 		if(canCrit)
-		{
-			double min = Math.min(cooldownMin.getValue(),
-				cooldownMax.getValue());
-			double max = Math.max(cooldownMin.getValue(),
-				cooldownMax.getValue());
-			
-			if(charge < min || charge > max)
-				return;
-			
-		}else if(inWaterOrLava)
-		{
-			// В воде просто бьём по готовности удара
-			if(charge < 0.9)
-				return;
-			
-		}else
-		{
-			// Не в фазе падения — обычный удар по готовности
-			if(charge < 0.9)
-				return;
-		}
+			required = Math.max(required, 0.901F);
+		
+		if(charge < required)
+			return;
 		
 		if(canCrit && player.isSprinting())
 		{
 			pendingTarget = target;
-			pendingCrit = true;
-			pendingSprintReset = true;
+			pendingTicks = 0;
+			
+			pendingRestoreAutoSprint =
+				WURST.getHax().autoSprintHack.isEnabled();
+			if(pendingRestoreAutoSprint)
+				WURST.getHax().autoSprintHack.setEnabled(false);
+			
+			pendingRestoreW = MC.options.keyUp.isDown();
+			if(pendingRestoreW)
+				MC.options.keyUp.setDown(false);
+			
+			player.zza = 0.0F;
 			return;
 		}
 		
-		performAttack(player, target, canCrit);
-	}
-	
-	@Override
-	public void onMovementInput(MovementInputEvent event)
-	{
-		if(!pendingSprintReset)
-			return;
-		
-		event.forward = 0.0F;
-		pendingSprintReset = false;
-	}
-	
-	@Override
-	public void onPreMotion()
-	{
-		if(simulatingMouseClick)
-		{
-			IKeyMapping.get(MC.options.keyAttack).simulatePress(false);
-			simulatingMouseClick = false;
-		}
-		
-		if(pendingTarget == null)
-			return;
-		
-		Entity target = pendingTarget;
-		pendingTarget = null;
-		
-		LocalPlayer player = MC.player;
-		if(player == null || target == null || !target.isAlive())
-			return;
-		
-		if(MC.hitResult instanceof EntityHitResult hit
-			&& hit.getEntity() == target)
-			performAttack(player, target, pendingCrit);
-		
-		pendingCrit = false;
+		performAttack(player, target);
 	}
 	
 	private boolean isCritPossible(LocalPlayer player)
@@ -286,8 +297,14 @@ public final class TriggerBotHack extends Hack
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
 	}
 	
-	private void performAttack(LocalPlayer player, Entity target,
-		boolean crit)
+	private double randomThreshold()
+	{
+		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
+		double max = Math.max(cooldownMin.getValue(), cooldownMax.getValue());
+		return min + random.nextDouble() * (max - min);
+	}
+	
+	private void performAttack(LocalPlayer player, Entity target)
 	{
 		WURST.getHax().autoSwordHack.setSlot(target);
 		
@@ -302,12 +319,24 @@ public final class TriggerBotHack extends Hack
 			attackSwing.swing();
 		}
 		
-		double cpsMin = Math.min(cooldownMin.getValue(),
-			cooldownMax.getValue());
-		double cpsMax = Math.max(cooldownMin.getValue(),
-			cooldownMax.getValue());
-		double chosen = cpsMin + random.nextDouble() * (cpsMax - cpsMin);
-		long delayNs = (long)(1_000_000_000.0 / chosen);
-		nextAttackTime = System.nanoTime() + delayNs;
+		nextThreshold = randomThreshold();
+	}
+	
+	private void restorePendingState()
+	{
+		if(pendingRestoreW)
+		{
+			MC.options.keyUp.setDown(true);
+			pendingRestoreW = false;
+		}
+		
+		if(pendingRestoreAutoSprint)
+		{
+			WURST.getHax().autoSprintHack.setEnabled(true);
+			pendingRestoreAutoSprint = false;
+		}
+		
+		pendingTarget = null;
+		pendingTicks = 0;
 	}
 }
