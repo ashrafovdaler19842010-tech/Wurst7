@@ -7,6 +7,7 @@
  */
 package net.wurstclient.hacks;
 
+import java.util.Random;
 import java.util.stream.Stream;
 
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -49,7 +50,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		new SliderSetting("Attack Range", 3.0, 1.0, 6.0, 0.05,
 			ValueDisplay.DECIMAL);
 	
-	private final SliderSetting aimRange = new SliderSetting("Aim Range", 10.0,
+	private final SliderSetting aimRange = new SliderSetting("Aim Range", 6.0,
 		1.0, 10.0, 0.05, ValueDisplay.DECIMAL);
 	
 	private final SliderSetting critMin = new SliderSetting(
@@ -57,6 +58,14 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	private final SliderSetting critMax = new SliderSetting(
 		"Crit Cooldown Max", 0.93, 0.75, 1.0, 0.01, ValueDisplay.DECIMAL);
+	
+	private final SliderSetting maxTurnSpeed = new SliderSetting(
+		"Max Turn Speed", 45.0, 5.0, 180.0, 1.0,
+		ValueDisplay.DEGREES.withSuffix("/tick"));
+	
+	private final SliderSetting minTurnSpeed = new SliderSetting(
+		"Min Turn Speed", 15.0, 1.0, 180.0, 1.0,
+		ValueDisplay.DEGREES.withSuffix("/tick"));
 	
 	private final AttackPrioritySetting priority =
 		AttackPrioritySetting.withoutAngleDistOption(
@@ -90,12 +99,13 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	private final EntityFilterList entityFilters =
 		EntityFilterList.genericMeleeCombat();
 	
+	private final Random random = new Random();
+	
 	private Entity target;
 	private Entity renderTarget;
-	private boolean wasOnGround;
-	private float targetYaw;
-	private float targetPitch;
-	private boolean rotationSent;
+	private float currentYaw;
+	private float currentPitch;
+	private boolean rotationReady;
 	
 	public KillauraHack()
 	{
@@ -106,6 +116,8 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		addSetting(aimRange);
 		addSetting(critMin);
 		addSetting(critMax);
+		addSetting(maxTurnSpeed);
+		addSetting(minTurnSpeed);
 		addSetting(priority);
 		addSetting(fov);
 		addSetting(aimAt);
@@ -131,8 +143,10 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		wasOnGround = true;
-		rotationSent = false;
+		currentYaw = MC.player != null ? MC.player.getYRot() : 0.0F;
+		currentPitch = MC.player != null ? MC.player.getXRot() : 0.0F;
+		rotationReady = false;
+		
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
@@ -195,15 +209,11 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(player == null)
 			return;
 		
-		boolean onGround = player.onGround();
-		boolean justJumped = wasOnGround && !onGround;
-		wasOnGround = onGround;
-		
 		if(target == null)
 		{
 			// Нет цели — просто смотрим вверх
-			WURST.getRotationFaker()
-				.faceVectorPacket(lookVec(player, player.getYRot(), -89.0F));
+			sendRotation(player, player.getYRot(), -89.0F);
+			rotationReady = false;
 			return;
 		}
 		
@@ -213,47 +223,77 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		double dy = aim.y - eye.y;
 		double dz = aim.z - eye.z;
 		double horiz = Math.sqrt(dx * dx + dz * dz);
-		float targetYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float targetPitch =
+		
+		float desiredYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
+		float desiredPitch =
 			(float)-Math.toDegrees(Math.atan2(dy, Math.max(horiz, 1e-5)));
 		
-		this.targetYaw = targetYaw;
-		this.targetPitch = targetPitch;
-		
-		boolean falling = !onGround && player.fallDistance > 0.0F
+		boolean falling = !player.onGround() && player.fallDistance > 0.0F
 			&& player.getDeltaMovement().y < 0.0;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
-		boolean critWindow = falling && charge >= min;
 		
-		// В крит-окне или при прыжке — поворот на цель
-		if(critWindow || justJumped)
+		if(falling && charge >= min)
 		{
-			WURST.getRotationFaker()
-				.faceVectorPacket(lookVec(player, targetYaw, targetPitch));
-			rotationSent = true;
+			// В окне крита плавно доводим до цели
+			float speed = random.nextFloat()
+				* (maxTurnSpeed.getValue() - minTurnSpeed.getValue())
+				+ minTurnSpeed.getValue();
+			
+			currentYaw = approachAngle(currentYaw, desiredYaw, speed);
+			currentPitch = approachAngle(currentPitch, desiredPitch, speed);
+			
+			sendRotation(player, currentYaw, currentPitch);
+			
+			// Готовы бить, если довернулись достаточно близко
+			rotationReady = Math.abs(wrap(currentYaw - desiredYaw)) < 5.0F
+				&& Math.abs(currentPitch - desiredPitch) < 5.0F;
+			
 		}else
 		{
-			// Вне крита — смотрим вверх и крутимся (для античита)
-			WURST.getRotationFaker()
-				.faceVectorPacket(lookVec(player, player.getYRot() + 5.0F, -89.0F));
-			rotationSent = false;
+			// Вне крита — смотрим вверх и медленно крутимся
+			currentYaw += (random.nextFloat() * 2.0F - 1.0F) * 3.0F;
+			currentPitch = approachAngle(currentPitch, -89.0F, 5.0F);
+			
+			sendRotation(player, currentYaw, currentPitch);
+			rotationReady = false;
 		}
 	}
 	
-	private Vec3 lookVec(LocalPlayer player, float yaw, float pitch)
+	private void sendRotation(LocalPlayer player, float yaw, float pitch)
 	{
 		double yawRad = Math.toRadians(yaw);
 		double pitchRad = Math.toRadians(pitch);
-		return player.getEyePosition().add(new Vec3(
+		Vec3 look = new Vec3(
 			-Math.sin(yawRad) * Math.cos(pitchRad), -Math.sin(pitchRad),
-			Math.cos(yawRad) * Math.cos(pitchRad)).scale(10.0));
+			Math.cos(yawRad) * Math.cos(pitchRad));
+		Vec3 vec = player.getEyePosition().add(look.scale(10.0));
+		
+		WURST.getRotationFaker().faceVectorPacket(vec);
+	}
+	
+	private float approachAngle(float current, float target, float maxStep)
+	{
+		float diff = wrap(target - current);
+		if(Math.abs(diff) <= maxStep)
+			return target;
+		return current + Math.signum(diff) * maxStep;
+	}
+	
+	private float wrap(float angle)
+	{
+		angle %= 360.0F;
+		if(angle >= 180.0F)
+			angle -= 360.0F;
+		if(angle < -180.0F)
+			angle += 360.0F;
+		return angle;
 	}
 	
 	@Override
 	public void onHandleInput()
 	{
-		if(target == null || !rotationSent)
+		if(target == null || !rotationReady)
 			return;
 		
 		LocalPlayer player = MC.player;
@@ -263,8 +303,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
 			return;
 		
-		boolean onGround = player.onGround();
-		boolean falling = !onGround && player.fallDistance > 0.0F
+		boolean falling = !player.onGround() && player.fallDistance > 0.0F
 			&& player.getDeltaMovement().y < 0.0;
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(critMin.getValue(), critMax.getValue());
@@ -273,12 +312,11 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			return;
 		
 		// Поворот уже отправлен в этом тике (onPreMotion).
-		// Теперь бьём.
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		
 		target = null;
-		rotationSent = false;
+		rotationReady = false;
 	}
 	
 	@Override
