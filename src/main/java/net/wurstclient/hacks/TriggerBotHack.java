@@ -82,8 +82,6 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		EntityFilterList.genericMeleeCombat();
 	
 	private boolean simulatingMouseClick;
-	private boolean wasOnGround;
-	private long landedTime;
 	private boolean hasAttackedInJump;
 	
 	public TriggerBotHack()
@@ -116,8 +114,6 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		wasOnGround = true;
-		landedTime = System.currentTimeMillis();
 		hasAttackedInJump = false;
 		EVENTS.add(HandleInputListener.class, this);
 	}
@@ -176,54 +172,29 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		long now = System.currentTimeMillis();
-		
-		boolean inWater = player.isInWater() || player.isUnderWater()
-			|| player.isInLava();
-		
 		boolean onGround = player.onGround();
+		boolean inAir = !onGround;
 		
-		// Падение: игрок в воздухе, уже начал падать (fallDistance > 0)
-		// и вертикальная скорость отрицательная (не в верхней точке прыжка)
-		boolean falling = !onGround && player.fallDistance > 0.0F
+		if(onGround)
+			hasAttackedInJump = false;
+		
+		boolean falling = inAir && player.fallDistance > 0.0F
 			&& player.getDeltaMovement().y < 0.0
 			&& !player.isFallFlying() && !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
 		
-		if(wasOnGround && !onGround)
-			hasAttackedInJump = false;
-		
-		if(onGround)
-		{
-			hasAttackedInJump = false;
-			if(!wasOnGround)
-				landedTime = now;
-		}
-		wasOnGround = onGround;
+		if(!falling || hasAttackedInJump)
+			return;
 		
 		double charge = player.getAttackStrengthScale(0.5F);
 		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
 		
-		if(inWater)
-		{
-			if(charge < min)
-				return;
-			performAttack(player, target);
+		if(charge < min)
 			return;
-		}
 		
-		// Крит: только в фазе падения
-		if(falling && !hasAttackedInJump && charge >= min)
-		{
-			performAttack(player, target);
-			hasAttackedInJump = true;
-			return;
-		}
-		
-		// Комбо на земле: только если с приземления прошло > 700 мс
-		if(onGround && now - landedTime > 700L && charge >= min)
-			performAttack(player, target);
+		performAttack(player, target);
+		hasAttackedInJump = true;
 	}
 	
 	private void performAttack(LocalPlayer player, Entity target)
