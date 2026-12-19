@@ -211,7 +211,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		if(target == null)
 		{
-			// Нет цели — просто смотрим вверх
 			sendRotation(player, player.getYRot(), -89.0F);
 			rotationReady = false;
 			return;
@@ -235,23 +234,20 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		
 		if(falling && charge >= min)
 		{
-			// В окне крита плавно доводим до цели
-			float speed = random.nextFloat()
+			float speed = (float)(random.nextFloat()
 				* (maxTurnSpeed.getValue() - minTurnSpeed.getValue())
-				+ minTurnSpeed.getValue();
+				+ minTurnSpeed.getValue());
 			
 			currentYaw = approachAngle(currentYaw, desiredYaw, speed);
 			currentPitch = approachAngle(currentPitch, desiredPitch, speed);
 			
 			sendRotation(player, currentYaw, currentPitch);
 			
-			// Готовы бить, если довернулись достаточно близко
 			rotationReady = Math.abs(wrap(currentYaw - desiredYaw)) < 5.0F
 				&& Math.abs(currentPitch - desiredPitch) < 5.0F;
 			
 		}else
 		{
-			// Вне крита — смотрим вверх и медленно крутимся
 			currentYaw += (random.nextFloat() * 2.0F - 1.0F) * 3.0F;
 			currentPitch = approachAngle(currentPitch, -89.0F, 5.0F);
 			
@@ -311,7 +307,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		if(!falling || charge < min)
 			return;
 		
-		// Поворот уже отправлен в этом тике (onPreMotion).
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		
