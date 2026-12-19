@@ -183,9 +183,11 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		
 		boolean onGround = player.onGround();
 		
-		// Падение = просто в воздухе, без требования fallDistance > 0
-		boolean inAir = !onGround && !player.isFallFlying()
-			&& !player.onClimbable()
+		// Падение: игрок в воздухе, уже начал падать (fallDistance > 0)
+		// и вертикальная скорость отрицательная (не в верхней точке прыжка)
+		boolean falling = !onGround && player.fallDistance > 0.0F
+			&& player.getDeltaMovement().y < 0.0
+			&& !player.isFallFlying() && !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
 		
@@ -211,18 +213,16 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 			return;
 		}
 		
-		if(inAir)
+		// Крит: только в фазе падения
+		if(falling && !hasAttackedInJump && charge >= min)
 		{
-			if(!hasAttackedInJump && charge >= min)
-			{
-				performAttack(player, target);
-				hasAttackedInJump = true;
-			}
+			performAttack(player, target);
+			hasAttackedInJump = true;
 			return;
 		}
 		
 		// Комбо на земле: только если с приземления прошло > 700 мс
-		if(now - landedTime > 700L && charge >= min)
+		if(onGround && now - landedTime > 700L && charge >= min)
 			performAttack(player, target);
 	}
 	
