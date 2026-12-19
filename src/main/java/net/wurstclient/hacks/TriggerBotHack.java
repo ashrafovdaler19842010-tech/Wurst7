@@ -12,12 +12,14 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
+import net.wurstclient.events.UpdateListener;
 import net.wurstclient.hack.Hack;
 import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AttackRangeModeSetting;
@@ -33,7 +35,7 @@ import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"trigger bot", "AutoAttack", "auto attack", "AutoClicker",
 	"auto clicker", "smart crit"})
-public final class TriggerBotHack extends Hack implements HandleInputListener
+public final class TriggerBotHack extends Hack implements HandleInputListener, UpdateListener
 {
 	private final SliderSetting range =
 		new SliderSetting("Range", 4.25, 1, 6, 0.05, ValueDisplay.DECIMAL);
@@ -82,7 +84,7 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		EntityFilterList.genericMeleeCombat();
 	
 	private boolean simulatingMouseClick;
-	private boolean hasAttackedInJump;
+	private int ticksSinceAttack = Integer.MAX_VALUE;
 	
 	public TriggerBotHack()
 	{
@@ -114,8 +116,9 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		WURST.getHax().protectHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		hasAttackedInJump = false;
+		ticksSinceAttack = Integer.MAX_VALUE;
 		EVENTS.add(HandleInputListener.class, this);
+		EVENTS.add(UpdateListener.class, this);
 	}
 	
 	@Override
@@ -128,8 +131,16 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		}
 		
 		EVENTS.remove(HandleInputListener.class, this);
+		EVENTS.remove(UpdateListener.class, this);
 	}
 	
+	@Override
+	public void onUpdate()
+	{
+		if(ticksSinceAttack < Integer.MAX_VALUE)
+			ticksSinceAttack++;
+	}
+
 	@Override
 	public void onHandleInput()
 	{
@@ -172,35 +183,31 @@ public final class TriggerBotHack extends Hack implements HandleInputListener
 		if(rangeMode.getDistanceSq(target, hitPoint) > range.getValueSq())
 			return;
 		
-		boolean onGround = player.onGround();
-		boolean inAir = !onGround;
-		
-		if(onGround)
-			hasAttackedInJump = false;
-		
-		boolean falling = inAir && player.fallDistance > 0.0F
-			&& player.getDeltaMovement().y < 0.0
+		boolean canCrit = !player.isInWater() && !player.isInLava()
 			&& !player.isFallFlying() && !player.onClimbable()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
-		
-		if(!falling || hasAttackedInJump)
+		if(canCrit && player.onGround() && MC.options.keyJump.isDown())
 			return;
-		
-		double charge = player.getAttackStrengthScale(0.5F);
+		if(canCrit && !player.onGround()
+			&& (player.fallDistance <= 0 || player.getDeltaMovement().y >= 0))
+			return;
+
+		WURST.getHax().autoSwordHack.setSlot(target);
 		double min = Math.min(cooldownMin.getValue(), cooldownMax.getValue());
-		
-		if(charge < min)
+		if(canCrit && !player.onGround())
+			min = Math.max(0.91, min);
+		double speed = player.getAttributeValue(Attributes.ATTACK_SPEED);
+		if(speed <= 0 || ticksSinceAttack < Math.ceil(min * 20 / speed)
+			|| player.getAttackStrengthScale(0F) < min)
 			return;
-		
+
 		performAttack(player, target);
-		hasAttackedInJump = true;
+		ticksSinceAttack = 0;
 	}
-	
+
 	private void performAttack(LocalPlayer player, Entity target)
 	{
-		WURST.getHax().autoSwordHack.setSlot(target);
-		
 		if(simulateMouseClick.isChecked())
 		{
 			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);

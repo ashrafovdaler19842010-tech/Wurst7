@@ -23,8 +23,7 @@ import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
 import net.wurstclient.events.HandleInputListener;
-import net.wurstclient.events.MouseUpdateListener;
-import net.wurstclient.events.MouseUpdateListener.MouseUpdateEvent;
+import net.wurstclient.events.PostMotionListener;
 import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.events.RenderListener;
 import net.wurstclient.events.UpdateListener;
@@ -44,14 +43,14 @@ import net.wurstclient.settings.SliderSetting.ValueDisplay;
 import net.wurstclient.settings.filterlists.EntityFilterList;
 import net.wurstclient.util.BlockUtils;
 import net.wurstclient.util.EntityUtils;
-import net.wurstclient.util.MouseAimController;
+import net.wurstclient.util.Rotation;
 import net.wurstclient.util.RenderUtils;
 import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"kill aura", "ForceField", "force field", "CrystalAura",
 	"crystal aura", "AutoCrystal", "auto crystal", "crit aura"})
 public final class KillauraHack extends Hack implements UpdateListener,
-	PreMotionListener, HandleInputListener, MouseUpdateListener, RenderListener
+	PreMotionListener, HandleInputListener, PostMotionListener, RenderListener
 {
 	private final SliderSetting attackRange =
 		new SliderSetting("Attack Range", 3.0, 1.0, 6.0, 0.05,
@@ -105,7 +104,41 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	private Entity target;
 	private Entity renderTarget;
-	private final MouseAimController mouseAim = new MouseAimController();
+	// The camera remains client-controlled. Only the player's sent look changes.
+	private Rotation serverAim;
+	private int jitterPreset;
+	private int nextJitterPreset = 1;
+	private int jitterAge;
+	private int jitterDuration = 30;
+	private int speedPreset;
+	private int nextSpeedPreset = 1;
+	private int speedAge;
+	private int speedDuration = 50;
+	private float yawJitter;
+	private float pitchJitter;
+	private float yawSpeed = 40;
+	private float pitchSpeed = 12;
+	private static final float[][] SPEED_PRESETS = {
+		{40, 12}, {55, 15}, {30, 10}, {48, 18}, {60, 14},
+		{35, 16}, {50, 13}, {44, 17}, {58, 11}, {32, 19},
+		{46, 12}, {53, 15}, {37, 18}, {42, 13}, {57, 16},
+		{34, 11}, {49, 20}, {62, 14}, {39, 17}, {52, 12}};
+	private static final double[][] JITTER_PRESETS = {
+		{90, 90, 12, 16, 1, 0}, {70, 80, 12, 11, 0, 1},
+		{65, 90, 14, 10, 0, 0}, {70, 111, 12, 13, 1, 0},
+		{66, 66, 12, 12, 0, 1}, {125, 135, 13.5, 13.5, 0, 1},
+		{90, 70, 12, 7, 0, 1}, {240, 240, 14, 14, 0, 1},
+		{133, 142, 11, 11, 1, 0}, {35, 110, 8, 18, 0, 1},
+		{130, 95, 20, 8, 1, 0}, {65, 45, 16, 14, 0, 1},
+		{42, 38, 9, 17, 1, 0}, {160, 140, 22, 5, 0, 1},
+		{48, 68, 13, 15, 1, 0}, {28, 85, 10, 20, 0, 1},
+		{100, 55, 7, 22, 1, 0}, {52, 92, 17, 11, 0, 1},
+		{74, 33, 14, 13, 1, 0}, {115, 58, 19, 16, 0, 1}};
+	private static final double[][] JITTER_PHASES = {
+		{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+		{0, 0}, {0, 0}, {0, 0}, {0.8, 0}, {2.1, 0}, {0, 0},
+		{0, 0}, {1.2, 0.4}, {0, 0}, {0, 0}, {2.7, 1.3}, {0, 0},
+		{0.5, 2.4}};
 	private Entity aimedEntity;
 	private Vec3 pointStart;
 	private Vec3 pointEnd;
@@ -113,7 +146,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	private int pointDuration;
 	private boolean forwardReleased;
 	private Entity preparedTarget;
-	private boolean preparedInAir;
 	private int ticksSinceAttack = Integer.MAX_VALUE;
 	
 	public KillauraHack()
@@ -152,7 +184,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		mouseAim.reset();
+		serverAim = null;
 		aimedEntity = null;
 		forwardReleased = false;
 		ticksSinceAttack = Integer.MAX_VALUE;
@@ -160,7 +192,7 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
 		EVENTS.add(HandleInputListener.class, this);
-		EVENTS.add(MouseUpdateListener.class, this);
+		EVENTS.add(PostMotionListener.class, this);
 		EVENTS.add(RenderListener.class, this);
 	}
 	
@@ -170,9 +202,9 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		EVENTS.remove(UpdateListener.class, this);
 		EVENTS.remove(PreMotionListener.class, this);
 		EVENTS.remove(HandleInputListener.class, this);
-		EVENTS.remove(MouseUpdateListener.class, this);
+		EVENTS.remove(PostMotionListener.class, this);
 		restoreForward();
-		mouseAim.reset();
+		serverAim = null;
 		aimedEntity = null;
 		EVENTS.remove(RenderListener.class, this);
 		
@@ -224,18 +256,90 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	{
 		if(target == null || MC.player == null || MC.player.isPassenger())
 		{
-			mouseAim.reset();
+			serverAim = null;
 			aimedEntity = null;
 			return;
 		}
 
-		Vec3 point = getMovingAimPoint(target);
-		// Ease the speed down near the current point without stopping the camera.
-		double angle = RotationUtils.getAngleToLookVec(point);
-		double t = Math.min(1, angle / 45.0);
-		double ease = t * t * (3 - 2 * t);
-		float speed = (float)(turnSpeed.getValue() * (0.4 + 0.6 * ease));
-		mouseAim.tick(point, speed);
+		if(serverAim == null)
+			serverAim = RotationUtils.getLastReportedRotation();
+		Rotation desired = RotationUtils.getNeededRotations(getMovingAimPoint(target));
+		updatePresets();
+
+		// Clamp jitter toward the chosen point if it would leave the hitbox.
+		Rotation jittered = desired.add(yawJitter, pitchJitter).clampPitch();
+		for(int i = 0; i < 8 && RotationUtils.raycastBox(jittered,
+			target.getBoundingBox()) == null; i++)
+			jittered = desired.add(yawJitter / (1 << (i + 1)),
+				pitchJitter / (1 << (i + 1))).clampPitch();
+		if(RotationUtils.raycastBox(jittered, target.getBoundingBox()) == null)
+			jittered = desired;
+
+		float scale = (float)(turnSpeed.getValue() / 1200.0);
+		float yaw = RotationUtils.limitAngleChange(serverAim.yaw(), jittered.yaw(),
+			Math.max(0.1F, yawSpeed * scale));
+		float pitch = RotationUtils.limitAngleChange(serverAim.pitch(), jittered.pitch(),
+			Math.max(0.1F, pitchSpeed * scale));
+		serverAim = new Rotation(yaw, pitch).clampPitch();
+		WURST.getRotationFaker().faceVectorPacket(
+			MC.player.getEyePosition().add(serverAim.toLookVec().scale(10)));
+	}
+
+	private void updatePresets()
+	{
+		ThreadLocalRandom random = ThreadLocalRandom.current();
+		if(++jitterAge >= jitterDuration)
+		{
+			jitterPreset = nextJitterPreset;
+			nextJitterPreset = differentPreset(random, jitterPreset, JITTER_PRESETS.length);
+			jitterAge = 0;
+			jitterDuration = random.nextInt(20, 41);
+		}
+		if(++speedAge >= speedDuration)
+		{
+			speedPreset = nextSpeedPreset;
+			nextSpeedPreset = differentPreset(random, speedPreset, SPEED_PRESETS.length);
+			speedAge = 0;
+			speedDuration = random.nextInt(40, 81);
+		}
+		double time = System.nanoTime() / 1_000_000.0;
+		float j = smooth((float)jitterAge / jitterDuration);
+		float y = lerp(jitterValue(jitterPreset, time, false),
+			jitterValue(nextJitterPreset, time, false), j);
+		float p = lerp(jitterValue(jitterPreset, time, true),
+			jitterValue(nextJitterPreset, time, true), j);
+		yawJitter += (y - yawJitter) * 0.6F;
+		pitchJitter += (p - pitchJitter) * 0.6F;
+		float v = smooth((float)speedAge / speedDuration);
+		yawSpeed += (lerp(SPEED_PRESETS[speedPreset][0],
+			SPEED_PRESETS[nextSpeedPreset][0], v) - yawSpeed) * 0.5F;
+		pitchSpeed += (lerp(SPEED_PRESETS[speedPreset][1],
+			SPEED_PRESETS[nextSpeedPreset][1], v) - pitchSpeed) * 0.5F;
+	}
+
+	private int differentPreset(ThreadLocalRandom random, int current, int count)
+	{
+		int next = random.nextInt(count - 1);
+		return next >= current ? next + 1 : next;
+	}
+
+	private float jitterValue(int index, double time, boolean pitch)
+	{
+		double[] p = JITTER_PRESETS[index];
+		double phase = time / p[pitch ? 1 : 0]
+			+ JITTER_PHASES[index][pitch ? 1 : 0];
+		double wave = p[pitch ? 5 : 4] == 1 ? Math.cos(phase) : Math.sin(phase);
+		return (float)(wave * p[pitch ? 3 : 2]);
+	}
+
+	private float smooth(float x)
+	{
+		return x * x * (3 - 2 * x);
+	}
+
+	private float lerp(float a, float b, float t)
+	{
+		return a + (b - a) * t;
 	}
 
 	private Vec3 getMovingAimPoint(Entity entity)
@@ -280,45 +384,49 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	}
 
 	@Override
-	public void onMouseUpdate(MouseUpdateEvent event)
+	public void onHandleInput()
 	{
-		if(target != null && MC.player != null && !MC.player.isPassenger())
-			mouseAim.applyTo(event, 0);
+		restoreForward();
+		LocalPlayer player = MC.player;
+		if(!validTarget(player))
+			return;
+		if(RotationUtils.raycastBox(RotationUtils.getLastReportedRotation(),
+			target.getBoundingBox()) == null)
+			return;
+
+		// Start the reset while the next tick can reach the attack threshold,
+		// rather than waiting for full cooldown and then losing another tick.
+		double speed = player.getAttributeValue(Attributes.ATTACK_SPEED);
+		if(speed <= 0 || ticksSinceAttack + 1L < Math.ceil(cooldown.getValue() * 20 / speed)
+			|| player.getAttackStrengthScale(1F) < cooldown.getValue())
+			return;
+		if(smartCrits.isChecked() && player.onGround() && MC.options.keyJump.isDown())
+			return;
+		if(smartCrits.isChecked() && !player.onGround()
+			&& player.getDeltaMovement().y > 0.08)
+			return;
+
+		MC.options.keyUp.setDown(false);
+		MC.options.keySprint.setDown(false);
+		player.setSprinting(false);
+		forwardReleased = true;
+		preparedTarget = target;
 	}
 
 	@Override
-	public void onHandleInput()
+	public void onPostMotion()
 	{
-		// Restore the physical key even if the target disappears or a GUI opens.
-		boolean releasedLastTick = forwardReleased;
-		Entity previousTarget = preparedTarget;
-		boolean wasInAir = preparedInAir;
-		restoreForward();
-
 		LocalPlayer player = MC.player;
-		if(player == null || MC.gameMode == null || target == null
-			|| !target.isAlive() || player.isPassenger() || player.isUsingItem()
-			|| pauseOnContainers.shouldPause())
+		if(!forwardReleased || !validTarget(player) || preparedTarget != target
+			|| player.isSprinting())
 			return;
-		if(releasedLastTick && (target != previousTarget
-			|| wasInAir && player.onGround()))
-			return;
-		if(onlySword.isChecked() && !player.getMainHandItem().is(ItemTags.SWORDS))
-			return;
-		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
-			return;
-
-		// Require both the visible camera and the last sent rotation to hit.
 		Vec3 hit = RotationUtils.raycastBox(RotationUtils.getLastReportedRotation(),
 			target.getBoundingBox());
-		if(hit == null || RotationUtils.raycastBox(RotationUtils.getClientRotation(),
-			target.getBoundingBox()) == null
-			|| player.getEyePosition().distanceToSqr(hit) > attackRange.getValueSq()
+		if(hit == null || player.getEyePosition().distanceToSqr(hit) > attackRange.getValueSq()
 			|| checkLOS.isChecked() && !BlockUtils.hasLineOfSight(hit))
 			return;
-
-		double attackSpeed = player.getAttributeValue(Attributes.ATTACK_SPEED);
-		if(attackSpeed <= 0 || ticksSinceAttack < Math.ceil(cooldown.getValue() * 20 / attackSpeed)
+		double speed = player.getAttributeValue(Attributes.ATTACK_SPEED);
+		if(speed <= 0 || ticksSinceAttack < Math.ceil(cooldown.getValue() * 20 / speed)
 			|| player.getAttackStrengthScale(0F) < cooldown.getValue())
 			return;
 
@@ -326,34 +434,24 @@ public final class KillauraHack extends Hack implements UpdateListener,
 			&& !player.onClimbable() && !player.isFallFlying()
 			&& !player.hasEffect(MobEffects.BLINDNESS)
 			&& !player.hasEffect(MobEffects.SLOW_FALLING);
-		if(smartCrits.isChecked() && canCrit)
-		{
-			if(player.onGround() && MC.options.keyJump.isDown())
-				return;
-			if(!player.onGround() && (player.fallDistance <= 0
-				|| player.getDeltaMovement().y >= 0))
-				return;
-		}
-
-		// Give the normal player tick time to send the sprint transition before
-		// attacking. Never synthesize a sprint packet or hold the key down.
-		if(!releasedLastTick)
-		{
-			MC.options.keyUp.setDown(false);
-			MC.options.keySprint.setDown(false);
-			player.setSprinting(false);
-			forwardReleased = true;
-			preparedTarget = target;
-			preparedInAir = !player.onGround();
+		if(smartCrits.isChecked() && canCrit && !player.onGround()
+			&& (player.fallDistance <= 0 || player.getDeltaMovement().y >= 0))
 			return;
-		}
-		if(player.isSprinting())
+		if(smartCrits.isChecked() && player.onGround() && MC.options.keyJump.isDown())
 			return;
 
-		// This is the same attack and swing path used by upstream Killaura.
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		ticksSinceAttack = 0;
+	}
+
+	private boolean validTarget(LocalPlayer player)
+	{
+		return player != null && MC.gameMode != null && target != null
+			&& target.isAlive() && !player.isPassenger() && !player.isUsingItem()
+			&& !pauseOnContainers.shouldPause()
+			&& (!onlySword.isChecked() || player.getMainHandItem().is(ItemTags.SWORDS))
+			&& EntityUtils.distanceToHitboxSq(target) <= attackRange.getValueSq();
 	}
 
 	private void restoreForward()
@@ -364,7 +462,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		IKeyMapping.get(MC.options.keySprint).resetDownState();
 		forwardReleased = false;
 		preparedTarget = null;
-		preparedInAir = false;
 	}
 
 	@Override
