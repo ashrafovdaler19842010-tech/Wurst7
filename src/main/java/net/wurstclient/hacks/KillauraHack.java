@@ -7,13 +7,12 @@
  */
 package net.wurstclient.hacks;
 
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Stream;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
-import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.tags.ItemTags;
@@ -23,11 +22,14 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.wurstclient.Category;
 import net.wurstclient.SearchTags;
-import net.wurstclient.events.PostMotionListener;
+import net.wurstclient.events.HandleInputListener;
+import net.wurstclient.events.MouseUpdateListener;
+import net.wurstclient.events.MouseUpdateListener.MouseUpdateEvent;
 import net.wurstclient.events.PreMotionListener;
 import net.wurstclient.events.RenderListener;
 import net.wurstclient.events.UpdateListener;
 import net.wurstclient.hack.Hack;
+import net.wurstclient.mixinterface.IKeyMapping;
 import net.wurstclient.settings.AimAtSetting;
 import net.wurstclient.settings.AimAtSetting.AimAt;
 import net.wurstclient.settings.AttackPrioritySetting;
@@ -42,13 +44,14 @@ import net.wurstclient.settings.SliderSetting.ValueDisplay;
 import net.wurstclient.settings.filterlists.EntityFilterList;
 import net.wurstclient.util.BlockUtils;
 import net.wurstclient.util.EntityUtils;
+import net.wurstclient.util.MouseAimController;
 import net.wurstclient.util.RenderUtils;
 import net.wurstclient.util.RotationUtils;
 
 @SearchTags({"kill aura", "ForceField", "force field", "CrystalAura",
 	"crystal aura", "AutoCrystal", "auto crystal", "crit aura"})
 public final class KillauraHack extends Hack implements UpdateListener,
-	PreMotionListener, PostMotionListener, RenderListener
+	PreMotionListener, HandleInputListener, MouseUpdateListener, RenderListener
 {
 	private final SliderSetting attackRange =
 		new SliderSetting("Attack Range", 3.0, 1.0, 6.0, 0.05,
@@ -62,8 +65,8 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		0.93, 0.91, 0.93, 0.01, ValueDisplay.DECIMAL);
 
 	private final SliderSetting turnSpeed = new SliderSetting(
-		"Turn speed", 120.0, 5.0, 180.0, 1.0,
-		ValueDisplay.DEGREES.withSuffix("/tick"));
+		"Turn speed", 1200.0, 100.0, 2400.0, 50.0,
+		ValueDisplay.DEGREES.withSuffix("/s"));
 
 	private final CheckboxSetting smartCrits = new CheckboxSetting("Smart criticals",
 		"Attack normally on the ground; wait for a falling critical when jumping.", true);
@@ -102,9 +105,15 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	
 	private Entity target;
 	private Entity renderTarget;
-	private float currentYaw;
-	private float currentPitch;
-	private boolean rotationReady;
+	private final MouseAimController mouseAim = new MouseAimController();
+	private Entity aimedEntity;
+	private Vec3 pointStart;
+	private Vec3 pointEnd;
+	private int pointTicks;
+	private int pointDuration;
+	private boolean forwardReleased;
+	private Entity preparedTarget;
+	private boolean preparedInAir;
 	private int ticksSinceAttack = Integer.MAX_VALUE;
 	
 	public KillauraHack()
@@ -143,14 +152,15 @@ public final class KillauraHack extends Hack implements UpdateListener,
 		WURST.getHax().triggerBotHack.setEnabled(false);
 		WURST.getHax().tpAuraHack.setEnabled(false);
 		
-		currentYaw = MC.player != null ? MC.player.getYRot() : 0.0F;
-		currentPitch = MC.player != null ? MC.player.getXRot() : 0.0F;
-		rotationReady = false;
+		mouseAim.reset();
+		aimedEntity = null;
+		forwardReleased = false;
 		ticksSinceAttack = Integer.MAX_VALUE;
 		
 		EVENTS.add(UpdateListener.class, this);
 		EVENTS.add(PreMotionListener.class, this);
-		EVENTS.add(PostMotionListener.class, this);
+		EVENTS.add(HandleInputListener.class, this);
+		EVENTS.add(MouseUpdateListener.class, this);
 		EVENTS.add(RenderListener.class, this);
 	}
 	
@@ -159,7 +169,11 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	{
 		EVENTS.remove(UpdateListener.class, this);
 		EVENTS.remove(PreMotionListener.class, this);
-		EVENTS.remove(PostMotionListener.class, this);
+		EVENTS.remove(HandleInputListener.class, this);
+		EVENTS.remove(MouseUpdateListener.class, this);
+		restoreForward();
+		mouseAim.reset();
+		aimedEntity = null;
 		EVENTS.remove(RenderListener.class, this);
 		
 		target = null;
@@ -171,7 +185,6 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	{
 		target = null;
 		renderTarget = null;
-		rotationReady = false;
 		if(ticksSinceAttack < Integer.MAX_VALUE)
 			ticksSinceAttack++;
 		
@@ -209,85 +222,101 @@ public final class KillauraHack extends Hack implements UpdateListener,
 	@Override
 	public void onPreMotion()
 	{
-		LocalPlayer player = MC.player;
-		if(player == null)
-			return;
-		
-		if(target == null || player.isPassenger())
+		if(target == null || MC.player == null || MC.player.isPassenger())
 		{
-			currentYaw = player.getYRot();
-			currentPitch = player.getXRot();
-			rotationReady = false;
+			mouseAim.reset();
+			aimedEntity = null;
 			return;
 		}
 
-		Vec3 aim = aimAt.getAimPoint(target);
-		Vec3 eye = player.getEyePosition();
-		double dx = aim.x - eye.x;
-		double dy = aim.y - eye.y;
-		double dz = aim.z - eye.z;
-		float desiredYaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
-		float desiredPitch = (float)-Math.toDegrees(
-			Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
-
-		currentYaw = approachAngle(currentYaw, desiredYaw, (float)turnSpeed.getValue());
-		currentPitch = approachAngle(currentPitch, desiredPitch, (float)turnSpeed.getValue());
-		currentPitch = Math.max(-90F, Math.min(90F, currentPitch));
-		sendRotation(player, currentYaw, currentPitch);
-		rotationReady = true;
+		Vec3 point = getMovingAimPoint(target);
+		// Ease the speed down near the current point without stopping the camera.
+		double angle = RotationUtils.getAngleToLookVec(point);
+		double t = Math.min(1, angle / 45.0);
+		double ease = t * t * (3 - 2 * t);
+		float speed = (float)(turnSpeed.getValue() * (0.4 + 0.6 * ease));
+		mouseAim.tick(point, speed);
 	}
 
-	private void sendRotation(LocalPlayer player, float yaw, float pitch)
+	private Vec3 getMovingAimPoint(Entity entity)
 	{
-		double yawRad = Math.toRadians(yaw);
-		double pitchRad = Math.toRadians(pitch);
-		Vec3 look = new Vec3(
-			-Math.sin(yawRad) * Math.cos(pitchRad), -Math.sin(pitchRad),
-			Math.cos(yawRad) * Math.cos(pitchRad));
-		Vec3 vec = player.getEyePosition().add(look.scale(10.0));
-		
-		WURST.getRotationFaker().faceVectorPacket(vec);
+		ThreadLocalRandom random = ThreadLocalRandom.current();
+		if(aimedEntity != entity)
+		{
+			aimedEntity = entity;
+			pointStart = new Vec3(0.5, 0.5, 0.5);
+			pointEnd = randomAimOffset(random);
+			pointTicks = 0;
+			pointDuration = random.nextInt(10, 21);
+		}else if(pointTicks >= pointDuration)
+		{
+			pointStart = pointEnd;
+			pointEnd = randomAimOffset(random);
+			pointTicks = 0;
+			pointDuration = random.nextInt(10, 21);
+		}
+
+		double progress = Math.min(1.0, (double)++pointTicks / pointDuration);
+		double eased = progress * progress * (3 - 2 * progress);
+		Vec3 offset = pointStart.lerp(pointEnd, eased);
+		AABB box = entity.getBoundingBox();
+		Vec3 base = aimAt.getAimPoint(entity);
+		return new Vec3(clampToBox(base.x, offset.x, box.minX, box.getXsize()),
+			clampToBox(base.y, offset.y, box.minY, box.getYsize()),
+			clampToBox(base.z, offset.z, box.minZ, box.getZsize()));
 	}
-	
-	private float approachAngle(float current, float target, float maxStep)
+
+	private double clampToBox(double base, double offset, double min, double size)
 	{
-		float diff = wrap(target - current);
-		if(Math.abs(diff) <= maxStep)
-			return target;
-		return current + Math.signum(diff) * maxStep;
+		return Math.max(min + size * 0.05,
+			Math.min(min + size * 0.95, base + (offset - 0.5) * size));
 	}
-	
-	private float wrap(float angle)
+
+	private Vec3 randomAimOffset(ThreadLocalRandom random)
 	{
-		angle %= 360.0F;
-		if(angle >= 180.0F)
-			angle -= 360.0F;
-		if(angle < -180.0F)
-			angle += 360.0F;
-		return angle;
+		// Keep the entire trajectory inside the box, including its endpoints.
+		return new Vec3(random.nextDouble(0.25, 0.75),
+			random.nextDouble(0.3, 0.75), random.nextDouble(0.25, 0.75));
 	}
-	
+
 	@Override
-	public void onPostMotion()
+	public void onMouseUpdate(MouseUpdateEvent event)
 	{
+		if(target != null && MC.player != null && !MC.player.isPassenger())
+			mouseAim.applyTo(event, 0);
+	}
+
+	@Override
+	public void onHandleInput()
+	{
+		// Restore the physical key even if the target disappears or a GUI opens.
+		boolean releasedLastTick = forwardReleased;
+		Entity previousTarget = preparedTarget;
+		boolean wasInAir = preparedInAir;
+		restoreForward();
+
 		LocalPlayer player = MC.player;
 		if(player == null || MC.gameMode == null || target == null
-			|| !target.isAlive() || !rotationReady || player.isUsingItem()
+			|| !target.isAlive() || player.isPassenger() || player.isUsingItem()
 			|| pauseOnContainers.shouldPause())
 			return;
-
+		if(releasedLastTick && (target != previousTarget
+			|| wasInAir && player.onGround()))
+			return;
 		if(onlySword.isChecked() && !player.getMainHandItem().is(ItemTags.SWORDS))
 			return;
 		if(EntityUtils.distanceToHitboxSq(target) > attackRange.getValueSq())
 			return;
+
+		// Require both the visible camera and the last sent rotation to hit.
 		Vec3 hit = RotationUtils.raycastBox(RotationUtils.getLastReportedRotation(),
 			target.getBoundingBox());
-		if(hit == null || player.getEyePosition().distanceToSqr(hit) > attackRange.getValueSq()
+		if(hit == null || RotationUtils.raycastBox(RotationUtils.getClientRotation(),
+			target.getBoundingBox()) == null
+			|| player.getEyePosition().distanceToSqr(hit) > attackRange.getValueSq()
 			|| checkLOS.isChecked() && !BlockUtils.hasLineOfSight(hit))
 			return;
 
-		// Use whole ticks, not an extrapolated partial tick. Track our own attacks
-		// as well, so another attack-strength reset cannot make us fire early.
 		double attackSpeed = player.getAttributeValue(Attributes.ATTACK_SPEED);
 		if(attackSpeed <= 0 || ticksSinceAttack < Math.ceil(cooldown.getValue() * 20 / attackSpeed)
 			|| player.getAttackStrengthScale(0F) < cooldown.getValue())
@@ -306,16 +335,36 @@ public final class KillauraHack extends Hack implements UpdateListener,
 				return;
 		}
 
-		if(player.isSprinting())
+		// Give the normal player tick time to send the sprint transition before
+		// attacking. Never synthesize a sprint packet or hold the key down.
+		if(!releasedLastTick)
 		{
+			MC.options.keyUp.setDown(false);
+			MC.options.keySprint.setDown(false);
 			player.setSprinting(false);
-			player.connection.send(new ServerboundPlayerCommandPacket(player,
-				Action.STOP_SPRINTING));
+			forwardReleased = true;
+			preparedTarget = target;
+			preparedInAir = !player.onGround();
+			return;
 		}
+		if(player.isSprinting())
+			return;
+
+		// This is the same attack and swing path used by upstream Killaura.
 		MC.gameMode.attack(player, target);
 		attackSwing.swing();
 		ticksSinceAttack = 0;
-		rotationReady = false;
+	}
+
+	private void restoreForward()
+	{
+		if(!forwardReleased)
+			return;
+		IKeyMapping.get(MC.options.keyUp).resetDownState();
+		IKeyMapping.get(MC.options.keySprint).resetDownState();
+		forwardReleased = false;
+		preparedTarget = null;
+		preparedInAir = false;
 	}
 
 	@Override
